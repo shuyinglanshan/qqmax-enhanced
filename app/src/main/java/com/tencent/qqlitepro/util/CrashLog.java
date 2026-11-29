@@ -261,7 +261,7 @@ public final class CrashLog {
             final boolean[] warm = {false};
             final long startAt = android.os.SystemClock.uptimeMillis();
             /* 冷启动豁免窗口 */
-            final long WARMUP_MS = 20_000L;
+            final long WARMUP_MS = 60_000L;
             final android.os.Handler mainH =
                     new android.os.Handler(android.os.Looper.getMainLooper());
 
@@ -310,7 +310,7 @@ public final class CrashLog {
             }, "qqmax-hang-watch");
             watcher.setDaemon(true);
             watcher.start();
-            Log.i("崩溃日志: 卡死检测已启动（20s 冷启动豁免后，5s 预警 / 8s 卡死）");
+            Log.i("崩溃日志: 卡死检测已启动（60s 冷启动豁免后，5s 预警 / 8s 卡死）");
         } catch (Throwable t) {
             Log.w("崩溃日志: 卡死检测启动失败 " + t);
         }
@@ -1000,6 +1000,24 @@ public final class CrashLog {
         return "?";
     }
 
+    /**
+     * 记录一条「模块内部失败」到 crash.log（不需要 Throwable）。
+     *
+     * 与 record(scene, e) 的区别：这里保留完整的日志原文，
+     * 便于在 crash.log 里直接看到失败原因（如 "hook X 失败: xxx"）。
+     */
+    public static void recordText(String scene, String detail) {
+        try {
+            StringBuilder sb = new StringBuilder(512);
+            sb.append(now()).append("  [").append(scene).append("]  ")
+                    .append(detail == null ? "" : detail).append('\n');
+            /* 时间窗去重：同样的失败在 60s 内只记一条 */
+            String sig = "txt|" + scene + "|" + detail;
+            appendDedup(sig, sb.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 记录一个被捕获的异常（非崩溃，但值得留痕） */
     public static void record(String scene, Throwable e) {
         try {
@@ -1166,6 +1184,23 @@ public final class CrashLog {
     /** 指纹集合上限 */
     private static final int WRITTEN_HASH_MAX = 200;
 
+    /**
+     * 去重窗口（毫秒）。
+     *
+     * 旧实现是「**整个进程生命周期**内同 sig 只写一次」，
+     * 结果是：同一个异常第二次、第三次发生时全被丢弃，
+     * 用户只能看到最早那条，甚至因为早期写过就再也看不到 ——
+     * 看起来就像"崩溃日志根本不写"。
+     *
+     * 现在改成「时间窗去重」：
+     *   同一 sig 在 DEDUP_WINDOW_MS 内只记一次（防止死循环刷屏），
+     *   超过窗口后允许再记一条，保证问题反复出现时能留下痕迹。
+     */
+    private static final long DEDUP_WINDOW_MS = 60_000L;
+    /** sig -> 上次写入时间 */
+    private static final java.util.Map<String, java.lang.Long> sWrittenAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static String hashOf(String text) {
         try {
             java.security.MessageDigest md =
@@ -1182,22 +1217,34 @@ public final class CrashLog {
     }
 
     /**
-     * 去重写入：完全相同的内容只写一次。
+     * 去重写入（时间窗版）。
      *
-     * @param sig  业务指纹（如 "boot|主进程|1.2.3"、"crash|类名|首帧栈帧"）。
-     *             相同 sig 视为同一事件，不再重复写。
+     * @param sig  业务指纹（如 "boot|主进程|1.2.3"、"crash|类名|首帧栈帧"）
      * @param text 要写入的完整文本
      * @return true = 实际写入了
      */
     private static boolean appendDedup(String sig, String text) {
         try {
             String key = hashOf(sig == null ? text : sig);
-            if (!sWrittenHash.add(key)) {
-                return false;   /* 已写过，跳过 */
+            long now = System.currentTimeMillis();
+            java.lang.Long last = sWrittenAt.get(key);
+            if (last != null && now - last.longValue() < DEDUP_WINDOW_MS) {
+                return false;   /* 窗口内重复，跳过 */
             }
-            if (sWrittenHash.size() > WRITTEN_HASH_MAX) {
-                sWrittenHash.clear();
-                sWrittenHash.add(key);
+            sWrittenAt.put(key, java.lang.Long.valueOf(now));
+            /* 过期清理，避免无限增长 */
+            if (sWrittenAt.size() > WRITTEN_HASH_MAX) {
+                java.util.Iterator<java.util.Map.Entry<String, java.lang.Long>> it =
+                        sWrittenAt.entrySet().iterator();
+                while (it.hasNext()) {
+                    java.util.Map.Entry<String, java.lang.Long> e = it.next();
+                    if (now - e.getValue().longValue() > DEDUP_WINDOW_MS) {
+                        it.remove();
+                    }
+                }
+                if (sWrittenAt.size() > WRITTEN_HASH_MAX * 2) {
+                    sWrittenAt.clear();
+                }
             }
             appendSync(text);
             return true;
@@ -1225,9 +1272,31 @@ public final class CrashLog {
                 try {
                     java.io.File f = crashFile();
                     if (f == null) {
-                        /* 目录可能被清理：强制重建一次 */
+                        /*
+                         * 连兜底目录都拿不到（极端情况）。
+                         * 旧实现这里直接 continue —— 3 轮空转后静默丢弃，
+                         * 于是 crash.log 里永远只有启动日志，崩溃一条都没有。
+                         * 现在至少把内容打到系统 logcat，并再尝试重建一次路径缓存。
+                         */
                         sForceRebuildDir = true;
+                        sResolvedCrashFile = null;
+                        if (attempt == 2) {
+                            fallbackToLogcat(text);
+                            return;
+                        }
                         continue;
+                    }
+                    /* 目录被外部清掉：重建 */
+                    java.io.File parent = f.getParentFile();
+                    if (parent != null && !parent.isDirectory()) {
+                        sResolvedCrashFile = null;
+                        if (!com.tencent.qqlitepro.util.Storage.ensureWritable(parent)) {
+                            if (attempt == 2) {
+                                fallbackToLogcat(text);
+                                return;
+                            }
+                            continue;
+                        }
                     }
                     if (f.exists() && f.length() > MAX_BYTES) {
                         java.io.File old = new java.io.File(f.getParentFile(),
@@ -1250,8 +1319,11 @@ public final class CrashLog {
                     }
                     return;   /* 成功 */
                 } catch (Throwable t) {
+                    /* 写失败：丢弃缓存的路径，下一轮重新探测 */
+                    sResolvedCrashFile = null;
                     if (attempt == 2) {
-                        return;   /* 彻底失败，静默 */
+                        fallbackToLogcat(text);
+                        return;
                     }
                     try {
                         Thread.sleep(20L);
@@ -1269,58 +1341,122 @@ public final class CrashLog {
         }
     }
 
+    /**
+     * 最后兜底：文件系统完全不可写时，把内容打进系统 logcat。
+     * 用户可以用 `adb logcat -s QQMaxCrash` 或 MT 的日志查看器找到，
+     * 总比"静默消失"好。
+     */
+    private static void fallbackToLogcat(String text) {
+        try {
+            android.util.Log.e("QQMaxCrash", text);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 标记需要重建目录 */
+    /** 标记需要重建目录（保留字段以兼容旧引用；新逻辑用 sResolvedCrashFile=null 重新探测） */
     private static volatile boolean sForceRebuildDir = false;
 
-    /** 崩溃日志文件（按天）；失败时回退到应用私有目录 */
+    /**
+     * 崩溃日志文件（单一滚动文件 crash.log）。
+     *
+     * ===== 修复「crash.log 只有启动日志」=====
+     *
+     * 原来的路径解析有两个致命缺陷：
+     *  1) 只用 `Environment.getExternalStorageDirectory()` + `mkdirs()`，
+     *     Android 10+ 分区存储下 mkdirs 会**静默失败**（返回 false 但不抛异常），
+     *     于是 dir 变 null → crashFile() 返回 null → appendSync 里 continue 空转，
+     *     一条崩溃都写不进去（启动日志能写只是因为进程早期权限窗口不同）。
+     *  2) 没有做「真实可写性」验证：mkdirs 成功不代表能 new FileOutputStream。
+     *
+     * 现在按优先级探测，每一步都用探针文件实测可写：
+     *   1) /sdcard/QQMax增强/crash         （有全盘权限时保持原行为）
+     *   2) 应用外部私有目录 .../files/QQMax增强/crash   （无需权限）
+     *   3) 应用内部私有目录 files/crash                （永远可写）
+     *   4) 最后退回系统 cacheDir（极端兜底，保证一定有地方可写）
+     *
+     * 结果缓存，避免每次崩溃都探测一遍。
+     */
+    private static volatile java.io.File sResolvedCrashFile = null;
+
     private static java.io.File crashFile() {
-        try {
-            if (sForceRebuildDir) {
-                sForceRebuildDir = false;
+        /* 已解析成功过：直接复用 */
+        java.io.File cached = sResolvedCrashFile;
+        if (cached != null && cached.getParentFile() != null
+                && cached.getParentFile().isDirectory()) {
+            return cached;
+        }
+        synchronized (LOCK) {
+            if (sResolvedCrashFile != null && sResolvedCrashFile.getParentFile() != null
+                    && sResolvedCrashFile.getParentFile().isDirectory()) {
+                return sResolvedCrashFile;
+            }
+            android.content.Context ctx = ctxOrNull();
+            java.io.File dir = null;
+            try {
+                /* 目标 1：/sdcard/QQMax增强/crash（保持老版本路径，方便用户找） */
+                java.io.File ext = android.os.Environment.getExternalStorageDirectory();
+                if (ext != null) {
+                    java.io.File d = new java.io.File(ext, DIR_NAME);
+                    if (com.tencent.qqlitepro.util.Storage.ensureWritable(d)) {
+                        dir = d;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            if (dir == null && ctx != null) {
                 try {
-                    java.io.File ext = android.os.Environment.getExternalStorageDirectory();
-                    if (ext != null) {
-                        java.io.File d = new java.io.File(ext, DIR_NAME);
-                        if (!d.exists()) {
-                            d.mkdirs();
+                    /* 目标 2：外部私有目录（无需任何存储权限） */
+                    java.io.File extFiles = ctx.getExternalFilesDir(null);
+                    if (extFiles != null) {
+                        java.io.File d = new java.io.File(extFiles,
+                                com.tencent.qqlitepro.util.Storage.ROOT_NAME + "/crash");
+                        if (com.tencent.qqlitepro.util.Storage.ensureWritable(d)) {
+                            dir = d;
                         }
                     }
                 } catch (Throwable ignored) {
                 }
             }
-            java.io.File dir = null;
-            try {
-                java.io.File ext = android.os.Environment.getExternalStorageDirectory();
-                if (ext != null) {
-                    dir = new java.io.File(ext, DIR_NAME);
-                    if (!dir.exists() && !dir.mkdirs()) {
-                        dir = null;
+            if (dir == null && ctx != null) {
+                try {
+                    /* 目标 3：内部私有目录，永远可写 */
+                    java.io.File d = new java.io.File(ctx.getFilesDir(), "crash");
+                    if (com.tencent.qqlitepro.util.Storage.ensureWritable(d)) {
+                        dir = d;
                     }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
-            if (dir == null) {
-                android.content.Context ctx = ctxOrNull();
-                if (ctx != null && ctx.getExternalFilesDir(null) != null) {
-                    dir = new java.io.File(ctx.getExternalFilesDir(null), "crash");
-                    if (!dir.exists() && !dir.mkdirs()) {
-                        dir = null;
+            if (dir == null && ctx != null) {
+                try {
+                    /* 目标 4：cacheDir 极端兜底 */
+                    java.io.File d = new java.io.File(ctx.getCacheDir(), "crash");
+                    if (com.tencent.qqlitepro.util.Storage.ensureWritable(d)) {
+                        dir = d;
                     }
+                } catch (Throwable ignored) {
                 }
             }
             if (dir == null) {
                 return null;
             }
-            /*
-             * 单一滚动文件：crash.log
-             * 不再"每次进程启动新建一份"，避免产生大量无意义小文件。
-             * 超过 MAX_BYTES 时滚动为 crash.log.1（只保留上一份）。
-             */
-            return new java.io.File(dir, FILE);
-        } catch (Throwable ignored) {
-            return null;
+            java.io.File out = new java.io.File(dir, FILE);
+            sResolvedCrashFile = out;
+            /* 记录实际落点，方便排查"日志写到哪去了" */
+            if (!sLoggedPath) {
+                sLoggedPath = true;
+                try {
+                    com.tencent.qqlitepro.util.Log.i(
+                            "崩溃日志: 实际写入路径 -> " + out.getAbsolutePath());
+                } catch (Throwable ignored) {
+                }
+            }
+            return out;
         }
     }
+
+    private static volatile boolean sLoggedPath = false;
 
     /* ============ 异常条目解析（供反馈页列出可上报的错误） ============ */
 
