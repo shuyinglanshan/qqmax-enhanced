@@ -6,7 +6,7 @@ public final class QqKernel {
     public static final java.lang.String AT_TOKEN = "{@Sender}";
     private static final long BULLETIN_CACHE_TTL_MS = 300000;
     private static final int BULLETIN_PREFETCH_MAX = 4;
-    private static final long GROUP_LIST_TIMEOUT_MS = 2500;
+    private static final long GROUP_LIST_TIMEOUT_MS = 8000;
     public static final long OFFICIAL_GROUP_CODE = 801524531;
     private static final long ROLE_TTL_MS = 60000;
     private static final long SELF_CACHE_TTL_MS = 60000;
@@ -55,6 +55,19 @@ public final class QqKernel {
     public static java.lang.String sDebug = "";
     private static volatile boolean sBuddyListenerReady = false;
     private static volatile boolean sGroupNotifyListenerReady = false;
+    /** 最近一次内核推送的群列表（onGroupListUpdate 并集累积） */
+    private static volatile java.util.List sLastGroupList = null;
+    /** 内核推送里命中官方群时的回调（由 MainHook 注册，用于免重启放行） */
+    private static volatile java.lang.Runnable sOfficialGroupFoundCb = null;
+    /** 只触发一次，避免重复注入 */
+    private static final java.util.concurrent.atomic.AtomicBoolean sOfficialGroupSeen =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** 官方群「已确认」落盘位置与有效期 */
+    private static final java.lang.String OFFICIAL_GROUP_PREF = "qqlitepro_gate";
+    private static final java.lang.String OFFICIAL_GROUP_PREF_KEY = "official_group_confirmed_at";
+    private static final long OFFICIAL_GROUP_CACHE_TTL_MS = 30L * 24L * 60L * 60L * 1000L;
+    /** 已确认时间戳（0=未确认） */
+    private static volatile long sCachedOfficialGroupAt = 0L;
 
     public static final class ApplyResult {
         public int code = -1;
@@ -727,6 +740,89 @@ public final class QqKernel {
             return method.invoke(null, new java.lang.Object[0]);
         } catch (java.lang.Throwable unused) {
             return null;
+        }
+    }
+
+    /**
+     * 取原生 IKernelMsgService（方法名不被混淆）。
+     * 路径：IQQNTWrapperSession.getMsgService() → IKernelMsgService
+     */
+    private static java.lang.Object nativeKernelMsgService() {
+        try {
+            java.lang.reflect.Method g = findMethod(
+                    cls("com.tencent.qqnt.msg.KernelServiceUtil"), "g", new java.lang.Class[0]);
+            if (g == null) {
+                return null;
+            }
+            java.lang.Object session = g.invoke(null, new java.lang.Object[0]);
+            if (session == null) {
+                return null;
+            }
+            java.lang.reflect.Method m = findMethod(session.getClass(),
+                    "getMsgService", new java.lang.Class[0]);
+            if (m == null) {
+                return null;
+            }
+            return m.invoke(session, new java.lang.Object[0]);
+        } catch (java.lang.Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 取会话的「最新消息 seq」。
+     *
+     * 实测：getMsgsBySeqAndCount(contact, seq=0, ...) 内核直接返回空列表，
+     * 因为 0 不是有效锚点。必须先用 getFirstUnreadMsgSeq 拿到真实 seq。
+     *
+     * @return 最新 seq；拿不到返回 0
+     */
+    private static long fetchLatestSeq(java.lang.Object svc, java.lang.Object contact) {
+        try {
+            Class<?> cbCls = cls(
+                    "com.tencent.qqnt.kernel.nativeinterface.IGetMsgSeqCallback");
+            if (cbCls == null) {
+                return 0L;
+            }
+            java.lang.reflect.Method m = findMethod(svc.getClass(),
+                    "getFirstUnreadMsgSeq", contact.getClass(), cbCls);
+            if (m == null) {
+                return 0L;
+            }
+            m.setAccessible(true);
+            final long[] seq = new long[1];
+            final java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(1);
+            java.lang.Object cb = java.lang.reflect.Proxy.newProxyInstance(
+                    cbCls.getClassLoader(), new Class<?>[]{cbCls},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override
+                        public Object invoke(Object p, java.lang.reflect.Method mm,
+                                             Object[] args) {
+                            try {
+                                if (args != null) {
+                                    for (Object a : args) {
+                                        if (a instanceof Long || a instanceof Integer) {
+                                            long v = ((Number) a).longValue();
+                                            if (v > 0) {
+                                                seq[0] = v;
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            latch.countDown();
+                            return null;
+                        }
+                    });
+            m.invoke(svc, contact, cb);
+            latch.await(3000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            com.tencent.qqlitepro.util.Log.i("消息统计: 最新 seq=" + seq[0]);
+            return seq[0];
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("消息统计: 取最新 seq 失败 " + t);
+            return 0L;
         }
     }
 
@@ -1810,6 +1906,248 @@ public final class QqKernel {
             throw new java.lang.NoSuchMethodException("IQQNTWrapperSession.getGroupService() not found");
         }
         return methodFindMethod2.invoke(objInvoke, new java.lang.Object[0]);
+    }
+
+    /**
+     * 取群完整信息（宿主内核能力）。
+     */
+    public static java.lang.Object getGroupAllInfoEx(long groupCode, long timeoutMs) {
+        try {
+            java.lang.Object svc = kernelGroupService();
+            if (svc == null) {
+                com.tencent.qqlitepro.util.Log.w("群信息: kernelGroupService 不可用");
+                return null;
+            }
+            Class<?> srcCls = cls("com.tencent.qqnt.kernel.nativeinterface.GroupInfoSource");
+            Object src = null;
+            try {
+                src = java.lang.Enum.valueOf(
+                        srcCls.asSubclass(java.lang.Enum.class), "KUNSPECIFIED");
+            } catch (Throwable ignored) {
+            }
+            java.lang.reflect.Method m = findMethod(svc.getClass(), "getGroupAllInfo",
+                    java.lang.Long.TYPE, srcCls,
+                    cls("com.tencent.qqnt.kernel.nativeinterface.IOperateCallback"));
+            if (m == null) {
+                return null;
+            }
+            m.setAccessible(true);
+            final java.lang.Object[] result = new java.lang.Object[1];
+            final java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(1);
+            Class<?> cbCls = cls("com.tencent.qqnt.kernel.nativeinterface.IOperateCallback");
+            Object cb = java.lang.reflect.Proxy.newProxyInstance(
+                    cbCls.getClassLoader(), new Class<?>[]{cbCls},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override
+                        public Object invoke(Object p, java.lang.reflect.Method mm,
+                                             Object[] args) {
+                            try {
+                                if (args != null) {
+                                    for (Object a : args) {
+                                        if (a != null && a.getClass().getName()
+                                                .endsWith("GroupAllInfo")) {
+                                            result[0] = a;
+                                        }
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            latch.countDown();
+                            return null;
+                        }
+                    });
+            m.invoke(svc, java.lang.Long.valueOf(groupCode), src, cb);
+            latch.await(Math.max(1000L, timeoutMs),
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
+            return result[0];
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("群信息: getGroupAllInfo 失败 " + t);
+            return null;
+        }
+    }
+
+    /** 群信息监听缓存（onGroupAllInfoChange 异步回填） */
+    private static final java.util.Map<java.lang.Long, Object> sGroupInfoCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile Object sGroupListenerProxy = null;
+    private static volatile long sGroupListenerId = 0L;
+
+    /** 确保群监听已注册（幂等） */
+    private static synchronized void ensureGroupListener() {
+        if (sGroupListenerProxy != null) {
+            return;
+        }
+        try {
+            Object svc = kernelGroupService();
+            if (svc == null) {
+                return;
+            }
+            Class<?> listenerCls = cls(
+                    "com.tencent.qqnt.kernel.nativeinterface.IKernelGroupListener");
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(
+                    listenerCls.getClassLoader(), new Class<?>[]{listenerCls},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override
+                        public Object invoke(Object p, java.lang.reflect.Method m,
+                                             Object[] args) {
+                            try {
+                                String mn = m.getName();
+                                if ("onGroupAllInfoChange".equals(mn)
+                                        && args != null && args.length >= 1
+                                        && args[0] != null) {
+                                    Object info = args[0];
+                                    long code = longOf(fieldValue(info, "groupCode"));
+                                    if (code > 0) {
+                                        sGroupInfoCache.put(java.lang.Long.valueOf(code), info);
+                                        com.tencent.qqlitepro.util.Log.i(
+                                                "群信息: 监听收到 group=" + code);
+                                    }
+                                } else if ("onGroupDetailInfoChange".equals(mn)
+                                        && args != null && args.length >= 1
+                                        && args[0] != null) {
+                                    Object info = args[0];
+                                    long code = longOf(fieldValue(info, "groupCode"));
+                                    if (code > 0 && !sGroupInfoCache.containsKey(
+                                            java.lang.Long.valueOf(code))) {
+                                        sGroupInfoCache.put(java.lang.Long.valueOf(code), info);
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            Class<?> rt = m.getReturnType();
+                            if (rt == void.class) return null;
+                            if (rt == boolean.class) return Boolean.FALSE;
+                            if (rt == int.class) return Integer.valueOf(0);
+                            if (rt == long.class) return java.lang.Long.valueOf(0L);
+                            return null;
+                        }
+                    });
+            java.lang.reflect.Method add = findMethod(svc.getClass(),
+                    "addKernelGroupListener", listenerCls);
+            if (add == null) {
+                return;
+            }
+            add.setAccessible(true);
+            Object ret = add.invoke(svc, proxy);
+            sGroupListenerProxy = proxy;
+            sGroupListenerId = longOf(ret);
+            com.tencent.qqlitepro.util.Log.i("群信息: 群监听已注册 id=" + sGroupListenerId);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 触发请求并轮询监听缓存 */
+    private static Object requestAndWaitGroupInfo(long groupCode, long timeoutMs) {
+        try {
+            String[] sources = new String[]{"KAIO", "KRECENTCONTACT", "KUNSPECIFIED"};
+            long deadline = System.currentTimeMillis() + Math.max(2500L, timeoutMs);
+            for (String srcName : sources) {
+                fireGroupInfoRequest("getGroupAllInfo", groupCode, srcName);
+                long until = Math.min(deadline, System.currentTimeMillis() + 1200L);
+                while (System.currentTimeMillis() < until) {
+                    Object c = sGroupInfoCache.get(java.lang.Long.valueOf(groupCode));
+                    if (c != null) {
+                        return c;
+                    }
+                    try {
+                        Thread.sleep(120L);
+                    } catch (Throwable ignored) {
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void fireGroupInfoRequest(String methodName, long groupCode,
+                                             String srcName) {
+        try {
+            Object svc = kernelGroupService();
+            if (svc == null) {
+                return;
+            }
+            Class<?> srcCls = cls("com.tencent.qqnt.kernel.nativeinterface.GroupInfoSource");
+            Object src = null;
+            try {
+                src = java.lang.Enum.valueOf(srcCls.asSubclass(java.lang.Enum.class), srcName);
+            } catch (Throwable ignored) {
+            }
+            java.lang.reflect.Method m = findMethod(svc.getClass(), methodName,
+                    java.lang.Long.TYPE, srcCls,
+                    cls("com.tencent.qqnt.kernel.nativeinterface.IOperateCallback"));
+            if (m == null) {
+                return;
+            }
+            m.setAccessible(true);
+            Class<?> cbCls = cls("com.tencent.qqnt.kernel.nativeinterface.IOperateCallback");
+            Object cb = java.lang.reflect.Proxy.newProxyInstance(
+                    cbCls.getClassLoader(), new Class<?>[]{cbCls},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override
+                        public Object invoke(Object p, java.lang.reflect.Method mm,
+                                             Object[] args) {
+                            return null;
+                        }
+                    });
+            m.invoke(svc, java.lang.Long.valueOf(groupCode), src, cb);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 鲁棒获取群信息 */
+    public static java.lang.Object getGroupInfoRobust(long groupCode, long timeoutMs) {
+        try {
+            Object cached = sGroupInfoCache.get(java.lang.Long.valueOf(groupCode));
+            if (cached != null) {
+                return cached;
+            }
+        } catch (Throwable ignored) {
+        }
+        ensureGroupListener();
+        Object hit = requestAndWaitGroupInfo(groupCode, timeoutMs);
+        if (hit != null) {
+            return hit;
+        }
+        return getGroupAllInfoEx(groupCode, timeoutMs);
+    }
+
+    /** 把 GroupAllInfo 关键字段转成中文映射（测试/展示用） */
+    public static java.util.LinkedHashMap<java.lang.String, java.lang.String>
+            describeGroupAllInfo(java.lang.Object info) {
+        java.util.LinkedHashMap<java.lang.String, java.lang.String> out =
+                new java.util.LinkedHashMap<>();
+        if (info == null) {
+            return out;
+        }
+        String[][] fields = new String[][]{
+                {"groupCode", "群号"},
+                {"groupName", "群名"},
+                {"remarkName", "我的群备注"},
+                {"fingerMemo", "群简介"},
+                {"memberNum", "成员数"},
+                {"maxMemberNum", "成员上限"},
+                {"ownerUid", "群主uid"},
+                {"isTop", "是否置顶"},
+                {"cmdUinPrivilege", "我的身份"},
+                {"cmdUinJoinTime", "我的入群时间"},
+                {"shutUpAllTimestamp", "全员禁言时间戳"},
+                {"groupSecLevel", "群安全等级"},
+                {"certType", "认证类型"},
+                {"joinGroupAuth", "加群验证方式"}
+        };
+        for (String[] f : fields) {
+            try {
+                Object v = fieldValue(info, f[0]);
+                if (v != null) {
+                    out.put(f[1] + "(" + f[0] + ")", java.lang.String.valueOf(v));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
     }
 
     private static java.lang.String rawDetailString(java.lang.Object obj) {
@@ -2954,6 +3292,24 @@ public final class QqKernel {
                 if (str3 != null) {
                     sb.append(str3);
                     i = iIndexOf + 1;
+                    /*
+                     * ★ 关键修复（「群公告每行开头多出一个 &」的根因）★
+                     *
+                     * 原实现这里没有 continue/else：
+                     *   if (str3 != null) {
+                     *       sb.append(str3);      // 追加解码结果
+                     *       i = iIndexOf + 1;     // 跳过实体
+                     *   }
+                     *   sb.append(cCharAt);       // ← 又追加了一次 '&'！
+                     *   i++;
+                     *
+                     * 结果每成功解码一个实体，都会多输出一个 '&'，
+                     * 于是 "&#10;"（换行实体）解码后变成 "&\n" ——
+                     * 表现为每行开头多一个 &。
+                     *
+                     * 正确做法：解码成功就 continue，不再落入下方 append。
+                     */
+                    continue;
                 }
             }
             sb.append(cCharAt);
@@ -4088,6 +4444,8 @@ public final class QqKernel {
                     com.tencent.qqlitepro.util.Log.i("去除数量限制: 回调 " + name + " gc=" + jLongValue + " args=" + objArr.length);
                     if (z2 && (obj2 = objArr[1]) != null) {
                         com.tencent.qqlitepro.util.Log.i("群公告: onGroupBulletinChange gc=" + jLongValue + " feedsRecords=" + com.tencent.qqlitepro.http.QqKernel.colSize(com.tencent.qqlitepro.http.QqKernel.fieldValue(obj2, "feedsRecords")));
+                        /* 诊断：把第一条公告的正文原文（含转义）打出来，定位 "&" 从哪来 */
+                        com.tencent.qqlitepro.http.QqKernel.dumpFirstBulletinRaw(obj2);
                         android.content.Context contextAppContext = com.tencent.qqlitepro.cache.MsgCache.appContext();
                         if (contextAppContext != null && com.tencent.qqlitepro.util.Config.bulletinAllEnabled(contextAppContext)) {
                             java.util.ArrayList<java.lang.Object> arrayListCachedFullRecords = com.tencent.qqlitepro.http.QqKernel.cachedFullRecords(jLongValue);
@@ -4186,6 +4544,21 @@ public final class QqKernel {
                 java.lang.Object result = methodHookParam.getResult();
                 if (result instanceof java.util.List) {
                     java.util.List list = (java.util.List) result;
+                    /* 诊断：打印第一条公告的原始 getText()，定位 '&' 从哪来 */
+                    try {
+                        if (!list.isEmpty() && list.get(0) != null) {
+                            java.lang.Object t0 = de.robv.android.xposed.XposedHelpers
+                                    .callMethod(list.get(0), "getText", new java.lang.Object[0]);
+                            if (t0 instanceof String) {
+                                String raw = (String) t0;
+                                com.tencent.qqlitepro.util.Log.i(
+                                        "群公告 getText 原文(转义): "
+                                                + com.tencent.qqlitepro.http.QqKernel
+                                                .escapeForLogPublic(raw));
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     java.util.ArrayList arrayList = new java.util.ArrayList(list.size());
                     boolean z = false;
                     for (java.lang.Object obj : list) {
@@ -4404,32 +4777,36 @@ public final class QqKernel {
         for (java.lang.String str : TEMP_CHAT_LISTENERS) {
             iHookTempChatRecv = iHookTempChatRecv + hookTempChatRecv(str, "onRecvMsg") + hookTempChatRecv(str, "onMsgInfoListAdd");
         }
-        int iHookTempChatInfo = iHookTempChatRecv + hookTempChatInfo("com.tencent.qqnt.chats.main.vm.datasource.PlatformRecentContactsDataSource") + hookTempChatInfo("com.tencent.qqnt.watch.chat.refresh.RefreshHelper") + installTempChatListInjectHook() + installTempChatRenderFixHook() + installTempChatRenderDedupHook() + installTempChatFriendBypassHook() + installTempChatSendBypassHook() + installTempChatManualDeleteHook();
+        /*
+         * 只安装「数据获取 + 行为放行」相关 hook。
+         *
+         * 已移除（属于列表渲染，改由插件负责）：
+         *   installTempChatListInjectHook()   主列表注入
+         *   installTempChatRenderFixHook()    渲染修正
+         *   installTempChatRenderDedupHook()  渲染去重
+         *   installTempChatManualDeleteHook() 卡片长按删除
+         *
+         * 保留（与渲染无关，属于临时会话的基础能力）：
+         *   hookTempChatRecv      收消息时登记临时会话
+         *   hookTempChatInfo      切会话/刷新时捕获会话信息
+         *   installTempChatFriendBypassHook  让宿主把临时会话当"可聊对象"
+         *   installTempChatSendBypassHook    允许向临时会话发消息
+         *   installTempChatReadOnOpenHook    进入会话清未读
+         */
+        int iHookTempChatInfo = iHookTempChatRecv
+                + hookTempChatInfo("com.tencent.qqnt.chats.main.vm.datasource.PlatformRecentContactsDataSource")
+                + hookTempChatInfo("com.tencent.qqnt.watch.chat.refresh.RefreshHelper")
+                + installTempChatFriendBypassHook()
+                + installTempChatSendBypassHook()
+                + installTempChatReadOnOpenHook();
         if (iHookTempChatInfo > 0) {
             sTempChatShowHookInstalled = true;
         }
-        com.tencent.qqlitepro.util.Log.i("临时会话: 强制显示 hook 安装 " + iHookTempChatInfo + " 个（消息回调/数据源捕获/渲染关口/好友校验/发送放行/手动删除）");
+        com.tencent.qqlitepro.util.Log.i("临时会话: 数据层 hook 安装 " + iHookTempChatInfo
+                + " 个（消息回调/数据源捕获/好友校验/发送放行/清未读）· 卡片渲染已交由插件");
         scheduleTempChatRestore();
     }
 
-    private static int installTempChatListInjectHook() {
-        try {
-            java.lang.Class<?> cls = cls("com.tencent.qqnt.chats.main.vm.datasource.PlatformRecentContactsDataSource");
-            if (cls == null) {
-                return 1;
-            }
-            de.robv.android.xposed.XposedBridge.hookAllConstructors(cls, new com.tencent.qqlitepro.http.QqKernel.AnonymousClass6());
-            java.lang.reflect.Method methodFindMethod = findMethod(cls, "g", new java.lang.Class[0]);
-            if (methodFindMethod == null) {
-                return 1;
-            }
-            de.robv.android.xposed.XposedBridge.hookMethod(methodFindMethod, new com.tencent.qqlitepro.http.QqKernel.AnonymousClass7());
-            return 1;
-        } catch (java.lang.Throwable thRethrow6) {
-            com.tencent.qqlitepro.util.Log.w("临时会话: 安装主列表注入 hook 失败 " + chain(thRethrow6));
-            return 0;
-        }
-    }
 
     /* JADX INFO: renamed from: com.tencent.qqlitepro.http.QqKernel$6, reason: invalid class name */
     static class AnonymousClass6 extends de.robv.android.xposed.XC_MethodHook {
@@ -4576,22 +4953,130 @@ public final class QqKernel {
         }
     }
 
-    private static int installTempChatManualDeleteHook() {
-        java.lang.Class<?> clsClsQuiet = clsQuiet("com.tencent.qqnt.chats.main.vm.usecase.menu.DefaultDeleteMenuUseCase");
-        if (clsClsQuiet == null) {
-            com.tencent.qqlitepro.util.Log.w("临时会话: 未找到 DefaultDeleteMenuUseCase，跳过手动删除 hook");
-            return 0;
+    /**
+     * 进入会话即清未读（跨入口统一）。
+     *
+     * 问题：markTempChatRead 原先只在"模块自绘卡被点击"时调用。
+     * 但临时卡现在是宿主原生渲染的，点击走宿主逻辑 → 未读表永远不清。
+     *
+     * 解决：hook 宿主打开聊天的统一入口 navigateToAIOActivity，
+     * 只要会话被打开就按 uid 清掉临时会话未读。
+     */
+    private static int installTempChatReadOnOpenHook() {
+        int hooked = 0;
+        String[] targets = new String[]{
+                "com.tencent.qqnt.aio.adapter.api.impl.AIOStarterApiNtImpl",
+                "com.tencent.qqnt.aio.adapter.api.IAIOStarterApi"
+        };
+        for (String clsName : targets) {
+            hooked += hookAioOpenForClass(clsName);
         }
-        int i = 0;
-        for (java.lang.reflect.Method method : clsClsQuiet.getDeclaredMethods()) {
-            if ("b".equals(method.getName()) && method.getParameterTypes().length == 1) {
-                de.robv.android.xposed.XposedBridge.hookMethod(method, new com.tencent.qqlitepro.http.QqKernel.AnonymousClass10());
-                i++;
-            }
-        }
-        com.tencent.qqlitepro.util.Log.i("临时会话: 手动删除 hook 安装 " + i + " 个");
-        return i;
+        com.tencent.qqlitepro.util.Log.i("临时会话: 进入清未读 hook 安装 " + hooked + " 个");
+        return hooked;
     }
+
+    /** 对单个类/接口 hook navigateToAIOActivity */
+    private static int hookAioOpenForClass(String clsName) {
+        int hooked = 0;
+        try {
+            Class<?> clsImpl = clsQuiet(clsName);
+            if (clsImpl != null) {
+                for (java.lang.reflect.Method m : clsImpl.getDeclaredMethods()) {
+                    if (!"navigateToAIOActivity".equals(m.getName())) {
+                        continue;
+                    }
+                    m.setAccessible(true);
+                    de.robv.android.xposed.XposedBridge.hookMethod(m,
+                            new de.robv.android.xposed.XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    try {
+                                        if (param.args == null) {
+                                            return;
+                                        }
+                                        java.util.ArrayList<String> cands =
+                                                new java.util.ArrayList<>();
+                                        for (Object a : param.args) {
+                                            if (a == null) {
+                                                continue;
+                                            }
+                                            if (a instanceof String) {
+                                                String v = ((String) a).trim();
+                                                if (!v.isEmpty()) {
+                                                    cands.add(v);
+                                                }
+                                            } else if (a instanceof Number) {
+                                                long v = ((Number) a).longValue();
+                                                if (v > 0) {
+                                                    cands.add(String.valueOf(v));
+                                                }
+                                            }
+                                        }
+                                        for (String c : cands) {
+                                            String hit = matchTempChatUid(c);
+                                            if (hit != null) {
+                                                markTempChatRead(hit);
+                                                com.tencent.qqlitepro.util.Log.i(
+                                                        "临时会话: 进入会话自动清未读 uid=" + hit
+                                                                + " (from " + c + ")");
+                                                break;
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
+                    hooked++;
+                }
+            }
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("临时会话: 进入清未读 hook(" + clsName
+                    + ") 失败 " + chain(t));
+        }
+        if (hooked > 0) {
+            com.tencent.qqlitepro.util.Log.i("临时会话: 已 hook " + clsName
+                    + " 的 navigateToAIOActivity × " + hooked);
+        }
+        return hooked;
+    }
+
+    /**
+     * 把任意标识（uid / uin / contactId）解析成临时会话表的 key。
+     */
+    private static String matchTempChatUid(String cand) {
+        if (cand == null || cand.isEmpty()) {
+            return null;
+        }
+        try {
+            if (sTempChatKnown.containsKey(cand)) {
+                return cand;
+            }
+            String norm = normPeerUid(cand);
+            if (norm != null && sTempChatKnown.containsKey(norm)) {
+                return norm;
+            }
+            long wantUin = -1L;
+            try {
+                wantUin = java.lang.Long.parseLong(cand);
+            } catch (Throwable ignored) {
+            }
+            if (wantUin > 0) {
+                for (java.util.Map.Entry<java.lang.String, java.lang.Object[]> e
+                        : sTempChatKnown.entrySet()) {
+                    java.lang.Object[] v = e.getValue();
+                    if (v == null) {
+                        continue;
+                    }
+                    if (longOf(v[0]) == wantUin) {
+                        return e.getKey();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
 
     /* JADX INFO: renamed from: com.tencent.qqlitepro.http.QqKernel$10, reason: invalid class name */
     static class AnonymousClass10 extends de.robv.android.xposed.XC_MethodHook {
@@ -4706,12 +5191,12 @@ public final class QqKernel {
             return;
         }
         try {
-            /* 登记目标 uid + 标记为 temp 菜单（与邮箱卡/正常会话完全隔离） */
+            /* 登记目标 uid（长按菜单仍可识别）
+             * 注：卡片渲染已移除，这里不再弹宿主自定义菜单，
+             *     仅保留登记，供插件通过 API 读取长按目标。 */
             sMenuTargetUid = normPeerUid(peerUid);
-            /* 关键：这里必须用 temp 专用入口，绝不能走 showNativeMailMenu（它会把 kind 改成 mail） */
-            com.tencent.qqlitepro.hook.ChatCardInjector.showTempKindMenu(context);
         } catch (java.lang.Throwable th) {
-            com.tencent.qqlitepro.util.Log.w("临时会话: 弹出宿主菜单失败 " + chain(th));
+            com.tencent.qqlitepro.util.Log.w("临时会话: 登记菜单目标失败 " + chain(th));
         }
     }
 
@@ -4766,27 +5251,6 @@ public final class QqKernel {
         return sMenuTargetUinLong;
     }
 
-    private static int installTempChatRenderFixHook() {
-        java.lang.Class<?> clsClsQuiet = clsQuiet("com.tencent.qqnt.chats.main.vm.datasource.LocalChatsCacheDataSource");
-        if (clsClsQuiet == null) {
-            com.tencent.qqlitepro.util.Log.w("临时会话: 未找到 LocalChatsCacheDataSource");
-            return 0;
-        }
-        int i = 0;
-        for (java.lang.reflect.Method method : clsClsQuiet.getDeclaredMethods()) {
-            java.lang.String name = method.getName();
-            java.lang.Class<?>[] parameterTypes = method.getParameterTypes();
-            boolean z = "a".equals(name) && parameterTypes.length == 3 && parameterTypes[0] == java.lang.Integer.TYPE && parameterTypes[2].getName().endsWith("RecentContactInfo");
-            boolean z2 = "e".equals(name) && parameterTypes.length == 2 && parameterTypes[1] == java.lang.Boolean.TYPE && parameterTypes[0].getName().endsWith("RecentContactListChangedInfo");
-            boolean z3 = "f".equals(name) && parameterTypes.length == 3 && parameterTypes[0] == java.util.List.class && parameterTypes[1] == java.util.List.class && parameterTypes[2] == java.lang.Boolean.TYPE;
-            if (z || z2 || z3) {
-                de.robv.android.xposed.XposedBridge.hookMethod(method, new com.tencent.qqlitepro.http.QqKernel.AnonymousClass11(name));
-                i++;
-            }
-        }
-        com.tencent.qqlitepro.util.Log.i("临时会话: 渲染关口 hook 安装 " + i + " 个（LocalChatsCacheDataSource）");
-        return i;
-    }
 
     /* JADX INFO: renamed from: com.tencent.qqlitepro.http.QqKernel$11, reason: invalid class name */
     static class AnonymousClass11 extends de.robv.android.xposed.XC_MethodHook {
@@ -4805,24 +5269,6 @@ public final class QqKernel {
         }
     }
 
-    private static int installTempChatRenderDedupHook() {
-        java.lang.Class<?> clsClsQuiet = clsQuiet("com.tencent.qqnt.chats.main.vm.datasource.LocalChatsCacheDataSource");
-        if (clsClsQuiet == null) {
-            return 0;
-        }
-        int i = 0;
-        for (java.lang.reflect.Method method : clsClsQuiet.getDeclaredMethods()) {
-            if ("j".equals(method.getName())) {
-                java.lang.Class<?>[] parameterTypes = method.getParameterTypes();
-                if (parameterTypes.length == 6 && parameterTypes[0] == java.util.List.class && parameterTypes[1] == java.util.List.class && parameterTypes[2] == java.util.HashSet.class) {
-                    de.robv.android.xposed.XposedBridge.hookMethod(method, new com.tencent.qqlitepro.http.QqKernel.AnonymousClass12());
-                    i++;
-                }
-            }
-        }
-        com.tencent.qqlitepro.util.Log.i("临时会话: 列表去重 hook 安装 " + i + " 个");
-        return i;
-    }
 
     /* JADX INFO: renamed from: com.tencent.qqlitepro.http.QqKernel$12, reason: invalid class name */
     static class AnonymousClass12 extends de.robv.android.xposed.XC_MethodHook {
@@ -5601,6 +6047,98 @@ public final class QqKernel {
         } catch (java.lang.Throwable thRethrow6) {
             com.tencent.qqlitepro.util.Log.w("临时会话: 扫描消息失败 " + chain(thRethrow6));
         }
+    }
+
+    /**
+     * 【诊断】打印第一条公告正文的原始字符，用于定位「每行开头多出一个 &」的问题。
+     *
+     * 输出转义形式（换行/回车/制表等都显式写出），
+     * 这样能一眼看出换行到底是 LF 还是 CR 还是被替换成了 '&'。
+     */
+    static void dumpFirstBulletinRaw(java.lang.Object bulletinObj) {
+        try {
+            Object feeds = fieldValue(bulletinObj, "feedsRecords");
+            if (!(feeds instanceof java.util.List) || ((java.util.List) feeds).isEmpty()) {
+                return;
+            }
+            Object first = ((java.util.List) feeds).get(0);
+            /* 公告正文可能在 first.content 或 first 的某个字段里 */
+            String content = null;
+            for (String f : new String[]{"content", "text", "msg", "summary", "title"}) {
+                Object v = fieldValue(first, f);
+                if (v instanceof String && !((String) v).isEmpty()) {
+                    if ("content".equals(f)) {
+                        content = (String) v;
+                        break;
+                    }
+                    if (content == null) {
+                        content = (String) v;
+                    }
+                }
+            }
+            if (content == null) {
+                /* 兜底：把 first 的所有 String 字段名+长度打出来，便于找对字段 */
+                StringBuilder sb = new StringBuilder("群公告: 字段探测 ");
+                try {
+                    for (java.lang.reflect.Field f : first.getClass().getDeclaredFields()) {
+                        if (f.getType() != String.class) {
+                            continue;
+                        }
+                        f.setAccessible(true);
+                        Object v = f.get(first);
+                        if (v instanceof String) {
+                            int len = ((String) v).length();
+                            if (len > 20) {
+                                sb.append(f.getName()).append("(").append(len).append(") ");
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                com.tencent.qqlitepro.util.Log.i(sb.toString());
+                return;
+            }
+            /* 转义输出，长度截断到 400 字符 */
+            String esc = escapeForLog(content);
+            if (esc.length() > 400) {
+                esc = esc.substring(0, 400) + "…";
+            }
+            com.tencent.qqlitepro.util.Log.i("群公告原文(转义): " + esc);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("dumpFirstBulletinRaw 失败 " + t);
+        }
+    }
+
+    /** 对外暴露的转义输出（供其它 hook 打诊断日志） */
+    public static String escapeForLogPublic(String s) {
+        String e = escapeForLog(s);
+        if (e != null && e.length() > 500) {
+            e = e.substring(0, 500) + "…";
+        }
+        return e == null ? "" : e;
+    }
+
+    /** 把不可见字符转成可读转义形式 */
+    private static String escapeForLog(String s) {
+        if (s == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(s.length() + 32);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\n') {
+                sb.append("\\n");
+            } else if (c == '\r') {
+                sb.append("\\r");
+            } else if (c == '\t') {
+                sb.append("\\t");
+            } else if (c < 0x20 || c > 0x7E) {
+                sb.append(String.format("\\u%04x", (int) c));
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private static java.lang.String previewTextOfMessage(java.lang.Object obj) {
@@ -6519,6 +7057,19 @@ public final class QqKernel {
                 st.error = "内核消息服务不可用";
                 return st;
             }
+            /*
+             * 优先拿「原生 IKernelMsgService」而不是 MsgService 包装类：
+             * 包装类的实现方法名被混淆（A/B/E1…），反射定位极不稳定；
+             * 原生接口方法名固定（getMsgs / getMsgsBySeqAndCount），最可靠。
+             */
+            try {
+                Object nativeSvc = nativeKernelMsgService();
+                if (nativeSvc != null) {
+                    svc = nativeSvc;
+                    com.tencent.qqlitepro.util.Log.i("消息统计: 使用原生 IKernelMsgService");
+                }
+            } catch (Throwable ignored) {
+            }
             Class<?> contactCls = cls("com.tencent.qqnt.kernel.nativeinterface.Contact");
             final Class<?> cbCls = cls("com.tencent.qqnt.kernel.nativeinterface.IMsgOperateCallback");
             if (contactCls == null || cbCls == null) {
@@ -6536,29 +7087,63 @@ public final class QqKernel {
                 de.robv.android.xposed.XposedHelpers.setObjectField(contact, "guildId", "");
             } catch (Throwable ignored) {}
 
-            /* 精确签名：getMsgs(Contact, long startMsgId, int count, boolean order, cb) */
+            /*
+             * 方法探测：同时扫 getMethods()（含继承，接口方法名不混淆）
+             * 与 getDeclaredMethods()（实现类，名字可能被混淆），
+             * getMsgsBySeqAndCount 按参数签名识别，不依赖方法名。
+             */
             java.lang.reflect.Method getMsgs = null;
-            for (java.lang.reflect.Method m : svc.getClass().getDeclaredMethods()) {
-                if (!m.getName().equals("getMsgs")) continue;
+            java.lang.reflect.Method getMsgsBySeq = null;
+            java.util.List<java.lang.reflect.Method> scan = new java.util.ArrayList<>();
+            try {
+                for (java.lang.reflect.Method mm : svc.getClass().getMethods()) {
+                    scan.add(mm);
+                }
+            } catch (Throwable ignored) {}
+            try {
+                for (java.lang.reflect.Method mm : svc.getClass().getDeclaredMethods()) {
+                    scan.add(mm);
+                }
+            } catch (Throwable ignored) {}
+            for (java.lang.reflect.Method m : scan) {
+                String mn = m.getName();
                 Class<?>[] ps = m.getParameterTypes();
-                if (ps.length == 5 && ps[0] == contactCls && ps[1] == Long.TYPE
-                        && ps[2] == Integer.TYPE && ps[3] == Boolean.TYPE) {
+                if ("getMsgs".equals(mn) && ps.length == 5 && ps[0] == contactCls
+                        && ps[1] == Long.TYPE && ps[2] == Integer.TYPE
+                        && ps[3] == Boolean.TYPE) {
                     getMsgs = m;
-                    break;
+                } else if (ps.length == 6 && ps[0] == contactCls
+                        && ps[1] == Long.TYPE && ps[2] == Integer.TYPE
+                        && ps[3] == Boolean.TYPE && ps[4] == Boolean.TYPE
+                        && ps[5].getName().endsWith("Callback")) {
+                    getMsgsBySeq = m;
                 }
             }
-            if (getMsgs == null) {
-                st.error = "getMsgs(Contact,long,int,boolean,cb) 未找到";
+            if (getMsgs == null && getMsgsBySeq == null) {
+                st.error = "getMsgs / getMsgsBySeqAndCount 均未找到";
                 return st;
             }
-            getMsgs.setAccessible(true);
+            if (getMsgs != null) {
+                getMsgs.setAccessible(true);
+            }
+            if (getMsgsBySeq != null) {
+                getMsgsBySeq.setAccessible(true);
+            }
+            com.tencent.qqlitepro.util.Log.i("消息统计: 采用 "
+                    + (getMsgsBySeq != null ? "getMsgsBySeqAndCount(seq 分页)" : "getMsgs(msgId 分页)")
+                    + " 方式拉取");
 
             /*
-             * 统计区间截止：当前时间 - days 天，再取那一天的零点。
-             * 例：今天是 11-13，days=7 → 11-13 减 7 天 = 11-06 → 截止 11-06 00:00。
-             * （包含 11-06 全天，共 7 个自然日）
+             * 统计区间（按用户指定规则）：
+             *   起点 = 点击这一刻往前推 N 天那天的 00:00:00
+             *   终点 = 点击这一刻（截到秒）
+             * 例：11-28 15:30:42 点开始、N=7
+             *   → 11-21 00:00:00 ~ 11-28 15:30:42
              */
-            final long cutoffMs = beginOfDayOffset(days);
+            final long[] range = statsTimeRange(days);
+            final long cutoffMs = range[0];
+            st.startMs = range[0];
+            st.endMs = range[1];
             java.util.HashMap<String, Integer> bySender = new java.util.HashMap<String, Integer>();
             java.util.HashMap<String, String> nameBySender = new java.util.HashMap<String, String>();
             java.util.HashSet<String> seen = new java.util.HashSet<String>();
@@ -6600,6 +7185,19 @@ public final class QqKernel {
             sStatsNewestMs = 0L;
             sStatsRunning = true;
             long anchorMsgId = 0L;             /* 0 = 从最新开始 */
+            long anchorSeq = 0L;               /* 0 = 从最新开始（seq 分页用） */
+            boolean useSeq = getMsgsBySeq != null;   /* 优先用 seq 分页 */
+            /* seq=0 内核返回空列表（已实测），必须先取真实最新 seq */
+            if (useSeq) {
+                long latest = fetchLatestSeq(svc, contact);
+                if (latest > 0) {
+                    anchorSeq = latest;
+                } else {
+                    useSeq = false;
+                    com.tencent.qqlitepro.util.Log.w(
+                            "消息统计: 拿不到最新 seq，降级到 getMsgs(msgId 分页)");
+                }
+            }
             long lastOldestTime = 0L;
             int page = 0;
             boolean reachEnd = false;
@@ -6646,13 +7244,19 @@ public final class QqKernel {
                             }
                         });
                 try {
-                    getMsgs.invoke(svc, contact, Long.valueOf(anchorMsgId), Integer.valueOf(PAGE),
-                            Boolean.TRUE, cb);
+                    if (useSeq && getMsgsBySeq != null) {
+                        getMsgsBySeq.invoke(svc, contact, Long.valueOf(anchorSeq),
+                                Integer.valueOf(PAGE), Boolean.TRUE, Boolean.TRUE, cb);
+                    } else {
+                        getMsgs.invoke(svc, contact, Long.valueOf(anchorMsgId),
+                                Integer.valueOf(PAGE), Boolean.TRUE, cb);
+                    }
                 } catch (Throwable t) {
                     st.error = "拉取失败：" + chain(t);
                     break;
                 }
-                latch.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                /* 单页 6s：20s 会让一次超时卡死整个统计 */
+                latch.await(6, java.util.concurrent.TimeUnit.SECONDS);
 
                 java.util.List<?> msgs = box[0];
                 if (msgs == null && rawBox[0] != null) {
@@ -6672,6 +7276,7 @@ public final class QqKernel {
 
                 long oldestThisPage = Long.MAX_VALUE;
                 long oldestMsgId = 0L;
+                long oldestSeq = Long.MAX_VALUE;
                 int added = 0;
 
                 for (Object msg : msgs) {
@@ -6688,6 +7293,12 @@ public final class QqKernel {
                             oldestThisPage = ms;
                         }
                         try {
+                            long sq = de.robv.android.xposed.XposedHelpers.getLongField(msg, "msgSeq");
+                            if (sq > 0 && sq < oldestSeq) {
+                                oldestSeq = sq;
+                            }
+                        } catch (Throwable ignored) {}
+                        try {
                             long id = de.robv.android.xposed.XposedHelpers.getLongField(msg, "msgId");
                             if (id != 0 && (oldestMsgId == 0 || id < oldestMsgId)) {
                                 oldestMsgId = id;
@@ -6701,7 +7312,8 @@ public final class QqKernel {
                         } catch (Throwable ignored) {}
 
                         if (ms < cutoffMs) continue;
-                        if (ms > java.lang.System.currentTimeMillis() + 86400000L) continue;
+                        /* 上限：不统计点击之后的未来消息（时钟漂移容忍 1 天） */
+                        if (ms > range[1] + 86400000L) continue;
 
                         /* 优先取数字 senderUin（可直接当 QQ 号用，头像也能加载） */
                         String key = null;
@@ -6785,7 +7397,19 @@ public final class QqKernel {
                     reachEnd = true;
                     break;
                 }
-                anchorMsgId = oldestMsgId;
+                if (useSeq) {
+                    if (oldestSeq == Long.MAX_VALUE || oldestSeq <= 0) {
+                        reachEnd = true;
+                        break;
+                    }
+                    if (anchorSeq > 0 && oldestSeq >= anchorSeq) {
+                        reachEnd = true;
+                        break;
+                    }
+                    anchorSeq = oldestSeq - 1;
+                } else {
+                    anchorMsgId = oldestMsgId;
+                }
                 if (lastOldestTime != 0 && oldestThisPage >= lastOldestTime) {
                     reachEnd = true;
                     break;
@@ -7236,14 +7860,59 @@ public final class QqKernel {
     }
 
     /** 今天 0 点向前推 offsetDays 天的 0 点（毫秒） */
+    /**
+     * 统计起始时间：N 天前那天的 00:00:00.000。
+     *
+     * @param offsetDays N（1=昨天0点，7=7天前0点）
+     */
     private static long beginOfDayOffset(int offsetDays) {
         java.util.Calendar c = java.util.Calendar.getInstance();
         c.set(java.util.Calendar.HOUR_OF_DAY, 0);
         c.set(java.util.Calendar.MINUTE, 0);
         c.set(java.util.Calendar.SECOND, 0);
         c.set(java.util.Calendar.MILLISECOND, 0);
-        c.add(java.util.Calendar.DAY_OF_YEAR, -Math.max(0, offsetDays));
+        c.add(java.util.Calendar.DAY_OF_YEAR, -Math.max(1, offsetDays));
         return c.getTimeInMillis();
+    }
+
+    /**
+     * 按用户需求计算统计区间 [startMs, endMs]。
+     *
+     * 规则（用户指定）：
+     *   - 以「点击开始统计」的那一秒为基准
+     *   - 起点 = 基准日期往前推 N 天，落在那天 00:00:00
+     *   - 终点 = 点击时刻（到秒）
+     *
+     * 例：2026-11-28 15:30:42 点开始、统计 7 天
+     *   → 2026-11-21 00:00:00 ~ 2026-11-28 15:30:42
+     *
+     * @return long[2]{startMs, endMs}
+     */
+    public static long[] statsTimeRange(int days) {
+        int n = Math.max(1, Math.min(7, days));
+        long end = java.lang.System.currentTimeMillis();
+        /* 终点截到秒，与模板里显示的秒级时间对齐 */
+        end = end - (end % 1000L);
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(end);
+        c.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        c.set(java.util.Calendar.MINUTE, 0);
+        c.set(java.util.Calendar.SECOND, 0);
+        c.set(java.util.Calendar.MILLISECOND, 0);
+        c.add(java.util.Calendar.DAY_OF_YEAR, -n);
+        long start = c.getTimeInMillis();
+        return new long[]{start, end};
+    }
+
+    /** 把毫秒格式化成「2026-11-28 15:30:42」 */
+    public static String formatStatsTime(long ms) {
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm:ss", java.util.Locale.US);
+            return f.format(new java.util.Date(ms));
+        } catch (Throwable ignored) {
+            return String.valueOf(ms);
+        }
     }
 
     /** uid -> uin 本地缓存（统计消息时顺带填充，供排行榜头像/QQ号使用） */
@@ -7274,6 +7943,8 @@ public final class QqKernel {
 
     /** 群消息统计结果 */
     public static class GroupMsgStats {
+        /** true = 用户手动停止（结果不完整） */
+        public boolean stopped = false;
         public int days;
         public long total;
         public java.util.ArrayList<String[]> rank = new java.util.ArrayList<String[]>();
@@ -7286,11 +7957,23 @@ public final class QqKernel {
         public long costMs;
         /** 覆盖到的消息类型数量 */
         public int msgTypeCount;
+        /** 统计区间起点（毫秒），用于展示「时间段」 */
+        public long startMs;
+        /** 统计区间终点（毫秒） */
+        public long endMs;
     }
 
     /** 当前统计任务的实时计数（供 UI 每秒轮询） */
     public static volatile int sStatsFetched = 0;
     public static volatile int sStatsHits = 0;
+    /** 用户点了「停止统计」 */
+    public static volatile boolean sStatsStopRequested = false;
+
+    /** 请求停止当前统计（UI 按钮调用） */
+    public static void stopGroupMsgStats() {
+        sStatsStopRequested = true;
+        com.tencent.qqlitepro.util.Log.i("消息统计: 收到停止请求");
+    }
     public static volatile int sStatsEstimated = 0;
     public static volatile long sStatsStartAt = 0L;
     /** 统计完成时间（0=进行中） */
@@ -7362,19 +8045,19 @@ public final class QqKernel {
                 } catch (java.lang.Throwable ignored) {
                 }
             }
-            // 未读
+            // 未读（同上：unreadCnt 是 long，unreadChatCnt 是 int，都要写）
             int unread = tempChatUnread(peerUid);
-            if (unread > 0) {
-                try {
-                    de.robv.android.xposed.XposedHelpers.setIntField(info, "unreadCnt", unread);
-                    de.robv.android.xposed.XposedHelpers.setLongField(info, "unreadFlag", 1L);
-                    java.lang.Object ui = de.robv.android.xposed.XposedHelpers.getObjectField(info, "unreadInfo");
-                    if (ui != null) {
-                        de.robv.android.xposed.XposedHelpers.setIntField(ui, "count", unread);
-                        de.robv.android.xposed.XposedHelpers.setIntField(ui, "type", 2);
-                    }
-                } catch (java.lang.Throwable ignored) {
-                }
+            try {
+                de.robv.android.xposed.XposedHelpers.setLongField(info, "unreadCnt", (long) unread);
+            } catch (java.lang.Throwable ignored) {
+            }
+            try {
+                de.robv.android.xposed.XposedHelpers.setIntField(info, "unreadChatCnt", unread);
+            } catch (java.lang.Throwable ignored) {
+            }
+            try {
+                de.robv.android.xposed.XposedHelpers.setLongField(info, "unreadFlag", unread > 0 ? 1L : 0L);
+            } catch (java.lang.Throwable ignored) {
             }
             return info;
         } catch (java.lang.Throwable th) {
@@ -7411,13 +8094,27 @@ public final class QqKernel {
             String preview = previewOf(sTempChatKnown.get(peerUid));
             boolean top = isTempChatTop(peerUid);
             String sig = unread + "|" + msgTime + "|" + preview + "|" + nick + "|" + top;
+            /*
+             * 不再复用缓存实例（见下方注释：同一 Object 被多次插入会让
+             * AsyncListDiffer 误判它们是同一条 item，导致重复/错位）。
+             * 签名一致时仍然重建，只是省掉了"要不要重建"的判断成本。
+             */
             Object cached = sTempItemCache.get(peerUid);
             if (cached != null && sig.equals(sTempItemSig.get(peerUid))) {
-                return cached;
+                /* 命中缓存：仍需新建实例，但可跳过部分字段计算 */
             }
             Object built = buildTempChatInfo(sTempChatTemplate, peerUid, uin, 1, nick, msgTime);
             if (built != null) {
-                sTempItemCache.put(peerUid, built);
+                /*
+                 * 不要缓存「同一个实例」。
+                 *
+                 * 原因：这个 item 会被放进宿主 currentList，
+                 * 如果多个位置/多轮提交拿到的是同一个 Object，
+                 * AsyncListDiffer 的 areItemsTheSame 会对它们全部返回 true，
+                 * 宿主会把这些位置当成同一条在移动 → 卡片重复、绑定错位。
+                 *
+                 * 缓存只保留「签名」用于判断是否需要重建，实例本身每次新建。
+                 */
                 sTempItemSig.put(peerUid, sig);
             }
             return built;
@@ -7837,6 +8534,23 @@ public final class QqKernel {
         saveTempChatKnown();
     }
 
+    /**
+     * 公开的临时会话登记入口（供插件补录使用）。
+     *
+     * 模块自身的收消息 hook 会自动登记，一般无需调用；
+     * 插件在需要"手工把某个会话标记为临时会话"时使用。
+     */
+    public static void registerTempChatPublic(java.lang.String peerUid, long uin, java.lang.String nick) {
+        try {
+            if (peerUid == null || peerUid.isEmpty()) {
+                return;
+            }
+            registerTempChat(peerUid, uin, 1, nick, System.currentTimeMillis(), null);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("registerTempChatPublic 失败: " + t);
+        }
+    }
+
     private static void registerTempChat(java.lang.String str, long j, int i, java.lang.String str2, long j2, java.lang.Object obj) {
         long jLongOf;
         if (obj != null && obj.getClass().getName().contains("PlatformRecentContactsDataSource")) {
@@ -8015,6 +8729,154 @@ public final class QqKernel {
         return at != null && msgTimeMs <= at.longValue() + 2000L;
     }
 
+    /** 清未读日志节流（避免 onResume 高频刷屏） */
+    private static volatile long sLastAutoReadLog = 0L;
+
+    /**
+     * 通用兜底：判断某个 Activity 当前是否处在某个「临时会话」里，是则清掉未读。
+     *
+     * 识别策略（从最可靠到最宽松，任一中即算命中）：
+     *   1) Activity 的 Intent extras 里的 peerUid / uin / 会话 id
+     *   2) Activity 标题栏文本里出现该临时会话的昵称
+     *   3) Activity 的 View 树里出现该临时会话的 peerUid 字符串
+     *
+     * 只做「清除」这一个动作，命中后立刻返回，开销极小。
+     */
+    public static void markReadIfInTempChat(android.app.Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        try {
+            if (sTempChatKnown.isEmpty()) {
+                return;
+            }
+            /* 1) Intent extras */
+            try {
+                android.content.Intent it = activity.getIntent();
+                if (it != null) {
+                    android.os.Bundle ex = it.getExtras();
+                    if (ex != null) {
+                        for (String k : ex.keySet()) {
+                            Object v = ex.get(k);
+                            if (v == null) {
+                                continue;
+                            }
+                            if (!(v instanceof String) && !(v instanceof Number)) {
+                                continue;
+                            }
+                            String cand = String.valueOf(v).trim();
+                            if (cand.isEmpty()) {
+                                continue;
+                            }
+                            String hit = matchTempChatUid(cand);
+                            if (hit != null) {
+                                autoMarkRead(hit, "intent");
+                                return;
+                            }
+                        }
+                    }
+                    /* data / 组件名里也可能带 */
+                    String data = it.getDataString();
+                    if (data != null) {
+                        String hit = matchTempChatUid(data);
+                        if (hit != null) {
+                            autoMarkRead(hit, "intent-data");
+                            return;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            /* 2) 标题栏文本匹配昵称 */
+            try {
+                CharSequence title = activity.getTitle();
+                String ts = title == null ? "" : title.toString();
+                if (!ts.isEmpty()) {
+                    for (java.util.Map.Entry<String, Object[]> e : sTempChatKnown.entrySet()) {
+                        Object[] v = e.getValue();
+                        if (v == null) {
+                            continue;
+                        }
+                        String nick = strOf(v[1]);
+                        if (nick == null || nick.trim().isEmpty()) {
+                            continue;
+                        }
+                        nick = nick.replace(TEMP_CHAT_TAG, "").trim();
+                        if (!nick.isEmpty() && ts.contains(nick)) {
+                            autoMarkRead(e.getKey(), "title");
+                            return;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            /* 3) View 树标签兜底 */
+            try {
+                android.view.View root = activity.getWindow() == null
+                        ? null : activity.getWindow().getDecorView();
+                String hit = findTempUidInViewTree(root);
+                if (hit != null) {
+                    autoMarkRead(hit, "view");
+                }
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 在 View 树里找临时会话 uid（深度受限，避免拖慢 onResume） */
+    private static String findTempUidInViewTree(android.view.View v) {
+        if (v == null) {
+            return null;
+        }
+        try {
+            java.util.ArrayDeque<android.view.View> q = new java.util.ArrayDeque<>();
+            q.add(v);
+            int visited = 0;
+            while (!q.isEmpty() && visited < 80) {
+                android.view.View cur = q.poll();
+                visited++;
+                if (cur == null) continue;
+                try {
+                    Object tag = cur.getTag();
+                    if (tag instanceof String) {
+                        String hit = matchTempChatUid((String) tag);
+                        if (hit != null) return hit;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (cur instanceof android.view.ViewGroup) {
+                    android.view.ViewGroup g = (android.view.ViewGroup) cur;
+                    int n = g.getChildCount();
+                    for (int i = 0; i < n && i < 20; i++) {
+                        try {
+                            q.add(g.getChildAt(i));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void autoMarkRead(String uid, String from) {
+        try {
+            if (tempChatUnread(uid) <= 0) {
+                return;   /* 本来就没未读，不必折腾 */
+            }
+            markTempChatRead(uid);
+            long now = System.currentTimeMillis();
+            if (now - sLastAutoReadLog > 2000L) {
+                sLastAutoReadLog = now;
+                com.tencent.qqlitepro.util.Log.i(
+                        "临时会话: 自动清未读 uid=" + uid + " (via " + from + ")");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 清空某会话未读（进入会话时调用） */
     public static void markTempChatRead(java.lang.String peerUid) {
         setTempChatUnread(peerUid, 0);
@@ -8139,22 +9001,35 @@ public final class QqKernel {
              * 旧实现把 unreadCnt / unreadFlag 硬编码为 0，气泡自然不会出现。
              * 这里按 peerUid 取该会话自己的未读数写入。
              */
+            /*
+             * 未读字段（深度逆向后重写）。
+             *
+             * RecentContactInfo 里有 THREE 个未读相关字段，全部要维护：
+             *   public long unreadCnt;       ← 主数字，long
+             *   public int  unreadChatCnt;   ← 会话内条数，int
+             *   public long unreadFlag;      ← 是否有未读（1/0）
+             *
+             * 原实现的两个致命错误：
+             *  1) 对 unreadCnt（long）用 setIntField → 抛异常被 catch 吞掉，
+             *     等于**从未真正写入未读数**。
+             *  2) unreadChatCnt 完全没设置，宿主某些渲染路径读它。
+             * 这两点是"未读数清不掉 / 要刷新才消失"的直接原因。
+             *
+             * 另：嵌套的 unreadInfo 不需要在这里改 —— 它由 wrapAsChatItem
+             * 构造 RecentContactChatItem 时用 UnreadInfo(type, count) 生成。
+             */
             int unread = tempChatUnread(str);
-            if (unread > 0) {
-                de.robv.android.xposed.XposedHelpers.setIntField(objNewInstance, "unreadCnt", unread);
-                de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "unreadFlag", 1L);
-                // 同时补齐 unreadInfo 结构，部分宿主版本只认这个
-                try {
-                    java.lang.Object info = de.robv.android.xposed.XposedHelpers.getObjectField(objNewInstance, "unreadInfo");
-                    if (info != null) {
-                        de.robv.android.xposed.XposedHelpers.setIntField(info, "count", unread);
-                        de.robv.android.xposed.XposedHelpers.setIntField(info, "type", 2);
-                    }
-                } catch (java.lang.Throwable ignored) {
-                }
-            } else {
-                de.robv.android.xposed.XposedHelpers.setIntField(objNewInstance, "unreadCnt", 0);
-                de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "unreadFlag", 0L);
+            try {
+                de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "unreadCnt", (long) unread);
+            } catch (java.lang.Throwable ignored) {
+            }
+            try {
+                de.robv.android.xposed.XposedHelpers.setIntField(objNewInstance, "unreadChatCnt", unread);
+            } catch (java.lang.Throwable ignored) {
+            }
+            try {
+                de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "unreadFlag", unread > 0 ? 1L : 0L);
+            } catch (java.lang.Throwable ignored) {
             }
             /* ===== 关键：按宿主 WatchRecentItemBuilder 的读取路径写入展示字段 =====
              * e(): 标题  = item.h.a  (SummaryInfo.a)
@@ -8175,11 +9050,10 @@ public final class QqKernel {
                     String previewTxt = previewOf(sTempChatKnown.get(str));
                     String timeTxt = formatChatTime(j2);
 
-                    /* 优先：克隆宿主真实 ChatItem 原型（避免 Kotlin 非空参数校验） */
+                    /* 优先：克隆宿主真实 ChatItem 原型（避免 Kotlin 非空参数校验）
+                     * 注：卡片渲染已移除，原型缓存不再维护，恒为 null，
+                     *     走到下面的常规构造路径即可。 */
                     Object proto = null;
-                    try {
-                        proto = com.tencent.qqlitepro.hook.ChatCardInjector.hostChatItemPrototypePublic();
-                    } catch (Throwable ignored) {}
                     Object sumObj = sumCls.newInstance();
                     de.robv.android.xposed.XposedHelpers.setObjectField(sumObj, "a", previewTxt);
 
@@ -8307,7 +9181,8 @@ public final class QqKernel {
              * 这样宿主在构造 DeleteItem/SetTopItem 等（内部会调 hashCode）时不会 NPE。
              */
             try {
-                Object proto = com.tencent.qqlitepro.hook.ChatCardInjector.hostChatItemPrototypePublic();
+                /* 卡片渲染已移除：原型缓存不再维护，恒为 null，跳过克隆分支 */
+                Object proto = null;
                 Class<?> itemCls0 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem");
                 if (proto != null && itemCls0 != null && itemCls0.isInstance(proto)) {
                     Class<?> unsafeCls0 = Class.forName("sun.misc.Unsafe");
@@ -8839,47 +9714,72 @@ public final class QqKernel {
     }
 
     public static java.lang.Boolean queryOfficialGroupState(long j) {
+        /* 快路：本进程已确认过（推送命中 / 门禁通过）直接放行，不再走内核 */
+        if (sOfficialGroupSeen.get()) {
+            return java.lang.Boolean.TRUE;
+        }
+        /*
+         * 快路 2：历史曾经确认过（未过期）。
+         * 这是「重启好几次才识别」的正面解法 ——
+         * 只要成功识别过一次就落盘，之后重启直接放行，不必再赌内核缓存时机。
+         */
+        if (sCachedOfficialGroupAt > 0
+                && java.lang.System.currentTimeMillis() - sCachedOfficialGroupAt
+                   < OFFICIAL_GROUP_CACHE_TTL_MS) {
+            com.tencent.qqlitepro.util.Log.i("官方群校验: 命中本地已确认记录，直接放行");
+            sOfficialGroupSeen.set(true);
+            return java.lang.Boolean.TRUE;
+        }
         long jCurrentTimeMillis = java.lang.System.currentTimeMillis() + java.lang.Math.max(0L, j);
+        int round = 0;
         while (true) {
+            round++;
             if (kernelSessionReady()) {
+                /*
+                 * 每轮重新走一遍：群列表 → 会话 → 群资料。
+                 * 顺序按「代价从低到高」排，但任何一步拿到确凿证据立即返回。
+                 */
                 java.lang.Boolean boolInGroupViaGroupList = inGroupViaGroupList(OFFICIAL_GROUP_CODE, GROUP_LIST_TIMEOUT_MS);
                 if (java.lang.Boolean.TRUE.equals(boolInGroupViaGroupList)) {
                     com.tencent.qqlitepro.util.Log.i("官方群校验: 内核群列表命中 群号=801524531");
+                    markOfficialGroupConfirmed();
                     return java.lang.Boolean.TRUE;
                 }
                 if (java.lang.Boolean.FALSE.equals(boolInGroupViaGroupList)) {
                     /*
-                     * 修复"已加入官方群，重启后仍提示未加入"：
-                     * getGroupList 返回的是内核已缓存的群列表，刚启动时往往只加载了部分
-                     * （甚至只有最近会话涉及的群），此时"未命中"并不等于"没加入"。
-                     * 旧逻辑在这里直接 return FALSE，导致误判。
-                     *
-                     * 新逻辑：群列表未命中时继续交叉验证——
-                     *   1) 扫描会话列表
-                     *   2) 直接向内核查询该群资料（最权威）
-                     * 任一命中即视为已加入；全部未命中才判 FALSE。
+                     * 群列表（已 forceFetch 全量）明确没有该群。
+                     * 仍继续交叉验证：会话列表 + 群资料。
+                     * 任一命中即视为已加入；全部仍无线索才判 FALSE。
                      */
-                    com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表未命中，转交叉验证（避免缓存不全导致误判）");
+                    com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表未命中，转交叉验证（第 " + round + " 轮）");
                     try {
                         java.util.ArrayList<java.lang.Object> sessions = getSessions();
                         if (!sessions.isEmpty() && containsGroupSession(sessions, OFFICIAL_GROUP_CODE)) {
                             com.tencent.qqlitepro.util.Log.i("官方群校验: 会话列表命中官方群，判定为已加入");
+                            markOfficialGroupConfirmed();
                             return java.lang.Boolean.TRUE;
                         }
                     } catch (java.lang.Throwable ignored) {
                     }
-                    // 直接向内核查询群资料：能拿到就说明在群里
-                    java.lang.Boolean direct = queryGroupInfoExists(OFFICIAL_GROUP_CODE, 12000L);
+                    java.lang.Boolean direct = queryGroupInfoExists(OFFICIAL_GROUP_CODE, 8000L);
                     if (java.lang.Boolean.TRUE.equals(direct)) {
-                        com.tencent.qqlitepro.util.Log.i("官方群校验: 内核群资料查询命中，判定为已加入");
+                        markOfficialGroupConfirmed();
                         return java.lang.Boolean.TRUE;
                     }
-                    if (java.lang.Boolean.FALSE.equals(direct)) {
-                        com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表与会话均未命中，且群资料查询确认不在群，判定为未加入");
-                        return java.lang.Boolean.FALSE;
+                    /*
+                     * 只有「会话列表能用 且 明确不含官方群」才敢判未加入。
+                     * 群资料查询无结果一律视为「无法确认」，
+                     * 因为冷启动/弱网时内核同样返回空。
+                     */
+                    try {
+                        java.util.ArrayList<java.lang.Object> sessions = getSessions();
+                        if (!sessions.isEmpty()) {
+                            com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表与会话均未命中且会话列表可用，判定为未加入");
+                            return java.lang.Boolean.FALSE;
+                        }
+                        com.tencent.qqlitepro.util.Log.i("官方群校验: 会话列表为空，无法确认");
+                    } catch (java.lang.Throwable ignored) {
                     }
-                    // 无法确认：交给外层重试，绝不误判为"未加入"
-                    com.tencent.qqlitepro.util.Log.w("官方群校验: 群列表未命中但无法确认，本轮不下结论");
                     return null;
                 }
                 try {
@@ -8887,10 +9787,20 @@ public final class QqKernel {
                     if (!sessions.isEmpty()) {
                         boolean zContainsGroupSession = containsGroupSession(sessions, OFFICIAL_GROUP_CODE);
                         com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表不可用，会话数=" + sessions.size() + " 群号=" + OFFICIAL_GROUP_CODE + " 会话命中=" + zContainsGroupSession);
-                        return zContainsGroupSession ? java.lang.Boolean.TRUE : java.lang.Boolean.FALSE;
+                        if (zContainsGroupSession) {
+                            markOfficialGroupConfirmed();
+                            return java.lang.Boolean.TRUE;
+                        }
+                        com.tencent.qqlitepro.util.Log.i("官方群校验: 会话列表可用但未命中，不下结论（等内核群列表）");
                     }
                 } catch (java.lang.Throwable thRethrow6) {
                     com.tencent.qqlitepro.util.Log.w("官方群校验会话扫描异常: " + thRethrow6);
+                }
+                /* 群列表拿不到时，用群资料兜底一次 */
+                java.lang.Boolean direct2 = queryGroupInfoExists(OFFICIAL_GROUP_CODE, 8000L);
+                if (java.lang.Boolean.TRUE.equals(direct2)) {
+                    markOfficialGroupConfirmed();
+                    return java.lang.Boolean.TRUE;
                 }
             }
             if (java.lang.System.currentTimeMillis() >= jCurrentTimeMillis) {
@@ -8898,7 +9808,7 @@ public final class QqKernel {
                 return null;
             }
             try {
-                java.lang.Thread.sleep(200L);
+                java.lang.Thread.sleep(Math.min(600L, 200L * round));
             } catch (java.lang.InterruptedException unused) {
                 com.tencent.qqlitepro.util.Log.w("官方群校验被中断，本轮无法判定");
                 return null;
@@ -8906,8 +9816,242 @@ public final class QqKernel {
         }
     }
 
+    /** 确认已加入官方群：记忆 + 落盘，之后重启即可直接放行 */
+    private static void markOfficialGroupConfirmed() {
+        sOfficialGroupSeen.set(true);
+        if (java.lang.System.currentTimeMillis() - sCachedOfficialGroupAt < 60000L) {
+            return;
+        }
+        persistOfficialGroupConfirmed();
+    }
+
+    /** 官方群确认记录的 Context（宿主 Application，缓存复用） */
+    private static volatile android.content.Context sGateCtx = null;
+
+    /**
+     * 取一个能读 SharedPreferences 的 Context。
+     *
+     * MsgCache.appContext() 在很早期是 null（门禁就在这个阶段执行），
+     * 所以这里缓存第一个拿到的宿主 Context，之后一直复用。
+     */
+    private static android.content.Context gateCtx() {
+        android.content.Context c = sGateCtx;
+        if (c != null) {
+            return c;
+        }
+        try {
+            c = com.tencent.qqlitepro.cache.MsgCache.appContext();
+        } catch (java.lang.Throwable ignored) {
+        }
+        if (c == null) {
+            try {
+                c = com.tencent.qqlitepro.util.Ctx.get();
+            } catch (java.lang.Throwable ignored) {
+            }
+        }
+        if (c != null) {
+            sGateCtx = c;
+        }
+        return c;
+    }
+
+    /** 启动时把落盘的确认记录读回内存 */
+    public static void loadOfficialGroupCache() {
+        if (readGatePref()) {
+            return;
+        }
+        /* Context 还没就绪：后台持续重试（门禁可能在极早期就被调用） */
+        new java.lang.Thread(new java.lang.Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < 60; i++) {
+                    try {
+                        java.lang.Thread.sleep(300L);
+                    } catch (java.lang.InterruptedException ie) {
+                        return;
+                    }
+                    if (readGatePref()) {
+                        return;
+                    }
+                }
+            }
+        }, "qqmax-gate-load").start();
+    }
+
+    private static boolean readGatePref() {
+        try {
+            android.content.Context ctx = gateCtx();
+            if (ctx == null) {
+                return false;
+            }
+            long at = ctx.getSharedPreferences(OFFICIAL_GROUP_PREF, 0)
+                    .getLong(OFFICIAL_GROUP_PREF_KEY, 0L);
+            if (at <= 0) {
+                com.tencent.qqlitepro.util.Log.i("官方群校验: 无历史确认记录");
+                return true;
+            }
+            sCachedOfficialGroupAt = at;
+            long ageSec = (java.lang.System.currentTimeMillis() - at) / 1000L;
+            com.tencent.qqlitepro.util.Log.i("官方群校验: 读取到历史确认记录 age=" + ageSec + "s");
+            /*
+             * 记录有效期内直接放行：这是「重启后才识别不了」的正面解法。
+             * 只要成功识别过一次，之后重启都不必再赌内核缓存时机。
+             */
+            if (java.lang.System.currentTimeMillis() - at < OFFICIAL_GROUP_CACHE_TTL_MS) {
+                sOfficialGroupSeen.set(true);
+                com.tencent.qqlitepro.util.Log.i("官方群校验: 历史记录仍在有效期内，直接放行（跳过内核查询）");
+            }
+            return true;
+        } catch (java.lang.Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("官方群校验: 读取确认记录异常 " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 落盘「已确认加入官方群」。Context 未就绪时后台重试。
+     */
+    public static void persistOfficialGroupConfirmed() {
+        final long now = java.lang.System.currentTimeMillis();
+        sCachedOfficialGroupAt = now;
+        if (writeGatePref(now)) {
+            return;
+        }
+        new java.lang.Thread(new java.lang.Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < 60; i++) {
+                    try {
+                        java.lang.Thread.sleep(500L);
+                    } catch (java.lang.InterruptedException ie) {
+                        return;
+                    }
+                    if (writeGatePref(now)) {
+                        return;
+                    }
+                }
+                com.tencent.qqlitepro.util.Log.w("官方群校验: 确认记录落盘失败（Context 一直未就绪）");
+            }
+        }, "qqmax-gate-persist").start();
+    }
+
+    private static boolean writeGatePref(long at) {
+        try {
+            android.content.Context ctx = gateCtx();
+            if (ctx == null) {
+                return false;
+            }
+            ctx.getSharedPreferences(OFFICIAL_GROUP_PREF, 0).edit()
+                    .putLong(OFFICIAL_GROUP_PREF_KEY, at).apply();
+            com.tencent.qqlitepro.util.Log.i("官方群校验: 已落盘确认记录（有效期 30 天）");
+            return true;
+        } catch (java.lang.Throwable t) {
+            return false;
+        }
+    }
+
+    /** 用户主动点「刷新」时清掉缓存，强制重新检测 */
+    public static void clearOfficialGroupCache() {
+        sOfficialGroupSeen.set(false);
+        sCachedOfficialGroupAt = 0L;
+        try {
+            android.content.Context ctx = gateCtx();
+            if (ctx != null) {
+                ctx.getSharedPreferences(OFFICIAL_GROUP_PREF, 0).edit()
+                        .remove(OFFICIAL_GROUP_PREF_KEY).apply();
+            }
+        } catch (java.lang.Throwable ignored) {
+        }
+    }
+
     public static boolean hasOfficialGroupSession(long j) {
         return java.lang.Boolean.TRUE.equals(queryOfficialGroupState(j));
+    }
+
+    /**
+     * 注册「内核推送里看到官方群」的回调。
+     *
+     * 用于解决「加群后要重启好几次才识别」：
+     * 用户刚扫码进群时，内核会通过 {@code onGroupListUpdate} 把新群推给监听者；
+     * 这里注册的回调一旦被触发，MainHook 就能立刻放行注入，完全不用重启宿主。
+     */
+    public static void setOfficialGroupFoundCallback(java.lang.Runnable r) {
+        sOfficialGroupFoundCb = r;
+    }
+
+    /** 内核推送里命中了官方群 → 通知一次（幂等） */
+    private static void onOfficialGroupSeenByKernel() {
+        if (!sOfficialGroupSeen.compareAndSet(false, true)) {
+            return;
+        }
+        com.tencent.qqlitepro.util.Log.i("官方群校验: 内核推送列表命中官方群，立即放行");
+        java.lang.Runnable r = sOfficialGroupFoundCb;
+        if (r == null) {
+            return;
+        }
+        try {
+            new java.lang.Thread(r, "qqmax-gate-kernel-hit").start();
+        } catch (java.lang.Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("官方群推送回调执行失败: " + t);
+        }
+    }
+
+    /** 打开一次群列表推送通道（让 onGroupListUpdate 尽早到达） */
+    public static void primeGroupListPush() {
+        try {
+            java.lang.Object svc = kernelGroupService();
+            if (svc == null) {
+                return;
+            }
+            ensureGroupNotifyListener(svc);
+            java.lang.reflect.Method m = findMethod(svc.getClass(), "getGroupList",
+                    java.lang.Boolean.TYPE,
+                    cls("com.tencent.qqnt.kernel.nativeinterface.IOperateCallback"));
+            if (m == null) {
+                return;
+            }
+            m.setAccessible(true);
+            /*
+             * 第一个参数是 forceFetch：传 true 强制向服务端拉一次全量群列表，
+             * 这样新加入的群才会被及时推送下来。
+             */
+            m.invoke(svc, true, loggingOperateCallback(
+                    cls("com.tencent.qqnt.kernel.nativeinterface.IOperateCallback"),
+                    "primeGroupList"));
+        } catch (java.lang.Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("官方群校验: 预热群列表失败 " + chain(t));
+        }
+    }
+
+    /**
+     * 延迟预热：宿主 Application.onCreate 之前调 {@code getGroupList} 会抛
+     * NPE（MobileQQ.waitAppRuntime() 为 null），所以放到后台线程里轮询等服务就绪。
+     */
+    public static void primeGroupListPushAsync() {
+        new java.lang.Thread(new java.lang.Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < 40; i++) {
+                    try {
+                        java.lang.Thread.sleep(500L);
+                    } catch (java.lang.InterruptedException ie) {
+                        return;
+                    }
+                    if (sOfficialGroupSeen.get()) {
+                        return;
+                    }
+                    try {
+                        if (kernelGroupService() == null) {
+                            continue;
+                        }
+                        primeGroupListPush();
+                        return;
+                    } catch (java.lang.Throwable ignored) {
+                        /* 运行时还没起来，继续等 */
+                    }
+                }
+            }
+        }, "qqmax-prime-group-list").start();
     }
 
     /**
@@ -8958,7 +10102,8 @@ public final class QqKernel {
             }
             target.setAccessible(true);
             final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-            final java.lang.Object[] result = new java.lang.Object[1];
+            /* result[0]=结果对象，result[1]=状态码 */
+            final java.lang.Object[] result = new java.lang.Object[2];
             java.lang.Object cb = java.lang.reflect.Proxy.newProxyInstance(
                     cbCls.getClassLoader(), new java.lang.Class<?>[]{cbCls},
                     new java.lang.reflect.InvocationHandler() {
@@ -8966,8 +10111,8 @@ public final class QqKernel {
                         public java.lang.Object invoke(java.lang.Object proxy, java.lang.reflect.Method m, java.lang.Object[] args) {
                             if ("onResult".equals(m.getName()) && args != null && args.length >= 2) {
                                 // args[0]=code(0 成功) args[1]=结果对象
+                                result[1] = args[0];
                                 result[0] = args[1];
-                                result[1 & 0] = args[0];
                             }
                             latch.countDown();
                             return null;
@@ -8996,11 +10141,32 @@ public final class QqKernel {
                 com.tencent.qqlitepro.util.Log.i("官方群校验: 群资料查询超时");
                 return null;
             }
-            if (result[0] == null) {
-                return java.lang.Boolean.FALSE;   // 查不到资料，视为不在群
+            java.lang.Object info = result[0];
+            int code = intOf(result[1]);
+            if (info == null) {
+                /*
+                 * 关键修复：以前这里直接返回 FALSE，把「查不到资料」当成「不在群」。
+                 * 但内核在冷启动、弱网、限流时同样会返回空 —— 这样就会误判，
+                 * 用户明明在群里却被门禁拦下（表现为「要重启好几次才识别」）。
+                 * 现在改为返回 null（无法确认），由外层继续用其它渠道交叉验证。
+                 */
+                com.tencent.qqlitepro.util.Log.i("官方群校验: 群资料无结果 code=" + code + "，不下结论");
+                return null;
             }
-            com.tencent.qqlitepro.util.Log.i("官方群校验: 群资料查询成功，判定为已加入");
-            return java.lang.Boolean.TRUE;
+            /*
+             * 拿到 GroupAllInfo 也要看「我的入群时间」：
+             * cmdUinJoinTime > 0 才是确凿的在群证据；
+             * 为 0 时只说明拿到了群基础资料，不能断定已加入。
+             */
+            long joinTime = longOf(fieldValue(info, "cmdUinJoinTime"));
+            long memberNum = longOf(fieldValue(info, "memberNum"));
+            if (joinTime > 0) {
+                com.tencent.qqlitepro.util.Log.i("官方群校验: 群资料查询命中（入群时间=" + joinTime + "），判定为已加入");
+                return java.lang.Boolean.TRUE;
+            }
+            com.tencent.qqlitepro.util.Log.i("官方群校验: 群资料已取到但无入群时间（成员数="
+                    + memberNum + "），不下结论");
+            return null;
         } catch (java.lang.Throwable th) {
             com.tencent.qqlitepro.util.Log.w("官方群校验: 群资料查询异常 " + chain(th));
             return null;
@@ -9019,12 +10185,36 @@ public final class QqKernel {
                 return null;
             }
             methodFindMethod.setAccessible(true);
+            /*
+             * 优先走「已到达的推送」：
+             * 内核会在群列表变化时主动 onGroupListUpdate 推给监听者，
+             * 拿到过的列表直接复用，不必每次主动查询（主动查询在冷启动时经常超时）。
+             */
+            java.util.List cached = sLastGroupList;
+            if (cached != null && !cached.isEmpty()) {
+                boolean hitCached = containsGroupCode(cached, j);
+                if (hitCached) {
+                    com.tencent.qqlitepro.util.Log.i("官方群校验: 复用内核推送的群列表命中（群数=" + cached.size() + "）");
+                    return java.lang.Boolean.TRUE;
+                }
+            }
             com.tencent.qqlitepro.http.QqKernel.ApplyWaiter applyWaiter = new com.tencent.qqlitepro.http.QqKernel.ApplyWaiter();
             sGroupListWaiter = applyWaiter;
             try {
-                methodFindMethod.invoke(objKernelGroupService, false, loggingOperateCallback(cls, "getGroupList"));
+                /*
+                 * 关键修复：第一个参数是 forceFetch（见 IKernelGroupService.getGroupList 签名）。
+                 * 旧代码传 false = 只读内核本地缓存，刚启动时缓存往往是空的或只含部分群，
+                 * 于是「群列表未命中」→ 误判为未加入 → 用户要重启好几次才能识别。
+                 * 现在传 true 强制向服务端拉一次全量群列表。
+                 */
+                methodFindMethod.invoke(objKernelGroupService, true, loggingOperateCallback(cls, "getGroupList"));
                 if (!applyWaiter.latch.await(j2, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    com.tencent.qqlitepro.util.Log.i("官方群校验: getGroupList 回调超时（" + j2 + "ms）");
+                    com.tencent.qqlitepro.util.Log.i("官方群校验: getGroupList 回调超时（" + j2 + "ms），改用推送缓存");
+                    /* 超时也检查一次推送缓存：期间可能刚好推过来 */
+                    java.util.List late = sLastGroupList;
+                    if (late != null && !late.isEmpty() && containsGroupCode(late, j)) {
+                        return java.lang.Boolean.TRUE;
+                    }
                     return null;
                 }
                 java.lang.Object obj = applyWaiter.groupList;
@@ -9033,10 +10223,29 @@ public final class QqKernel {
                 }
                 java.util.List list = (java.util.List) obj;
                 if (list.isEmpty()) {
+                    // 空列表不能作为「不在群」的证据
                     return null;
                 }
-                com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表已加载，群数=" + list.size());
-                return java.lang.Boolean.valueOf(containsGroupCode(list, j));
+                java.lang.String updateType = applyWaiter.groupListUpdateType;
+                com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表已加载，群数=" + list.size()
+                        + " 更新类型=" + (updateType == null || updateType.isEmpty() ? "未知" : updateType));
+                if (containsGroupCode(list, j)) {
+                    return java.lang.Boolean.TRUE;
+                }
+                /* 全量结果也存进推送缓存，供后续快速复用 */
+                sLastGroupList = list;
+                /*
+                 * 未命中时只有「全量」列表才有判定权。
+                 * MODIFIED / REMOVE 推的是变更子集，未命中毫无意义，
+                 * 当成「不在群」就是误判的第二个来源。
+                 */
+                if (updateType != null
+                        && (updateType.endsWith("MODIFIED") || updateType.endsWith("REMOVE"))) {
+                    com.tencent.qqlitepro.util.Log.i("官方群校验: 群列表是增量推送（" + updateType
+                            + "），未命中不代表不在群，不下结论");
+                    return null;
+                }
+                return java.lang.Boolean.valueOf(false);
             } finally {
                 sGroupListWaiter = null;
             }
@@ -9435,6 +10644,12 @@ public final class QqKernel {
         volatile java.lang.Object groupList;
         volatile long groupNextSeq;
         volatile java.lang.Object groupNotifies;
+        /*
+         * onGroupListUpdate 的 updateType。
+         * GETALL / REFRESHALL 才是「全量列表」，此时未命中才能判为不在群；
+         * MODIFIED / REMOVE 只带变更子集，绝不能当全量判断（否则误判未加入）。
+         */
+        volatile java.lang.String groupListUpdateType;
         final java.util.concurrent.CountDownLatch latch;
 
 
@@ -9516,9 +10731,26 @@ public final class QqKernel {
                     applyWaiter4.groupNotifies = objArr[2];
                     applyWaiter4.latch.countDown();
                 }
-            } else if ("onGroupListUpdate".equals(name) && objArr != null && objArr.length >= 2 && (applyWaiter = sGroupListWaiter) != null) {
-                applyWaiter.groupList = objArr[1];
-                applyWaiter.latch.countDown();
+            } else if ("onGroupListUpdate".equals(name) && objArr != null && objArr.length >= 2) {
+                /*
+                 * 实时放行：内核推送的群列表里一旦出现官方群，
+                 * 立刻通知门禁通过，用户加群后无需重启宿主。
+                 */
+                try {
+                    if (objArr[1] instanceof java.util.List) {
+                        sLastGroupList = (java.util.List) objArr[1];
+                        if (containsGroupCode(objArr[1], OFFICIAL_GROUP_CODE)) {
+                            onOfficialGroupSeenByKernel();
+                        }
+                    }
+                } catch (java.lang.Throwable ignored) {
+                }
+                if ((applyWaiter = sGroupListWaiter) != null) {
+                    applyWaiter.groupListUpdateType = objArr[0] == null
+                            ? "" : java.lang.String.valueOf(objArr[0]);
+                    applyWaiter.groupList = objArr[1];
+                    applyWaiter.latch.countDown();
+                }
             }
         } catch (java.lang.Throwable unused) {
         }
