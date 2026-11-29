@@ -249,7 +249,13 @@ public final class UiPatcher {
         installGroupStatEntryHook(classLoader);
         installChatListFragmentHook(classLoader);
         installFeedZanListHook(classLoader);
-        com.tencent.qqlitepro.hook.ChatCardInjector.installBadgeUncapHook(classLoader);
+        /*
+         * 已移除「未读数取消 999+ 上限」hook。
+         * 原因：该 hook 改写 QUIBadge 的展示文本字段（k），
+         * 会干扰宿主自己的角标刷新逻辑 ——
+         * 表现为「进入会话后退出，未读数不消失」。
+         * 现在恢复宿主原生行为（>999 显示 999+）。
+         */
         installSelfProfileHook(classLoader);
         com.tencent.qqlitepro.hook.QzoneDynamicHook.installOperationMoreHookDelayed(classLoader);
         com.tencent.qqlitepro.hook.QzoneDynamicHook.installSelectItemClickHook(classLoader);
@@ -1095,9 +1101,436 @@ public final class UiPatcher {
             } catch (Throwable ignored) {
             }
             com.tencent.qqlitepro.util.Log.i("消息数据入口已注入: group=" + groupUin);
+            /* 同时在左滑面板加「分享群聊」入口 */
+            try {
+                addShareGroupEntry(fragment, container, ctx, groupUin, groupName,
+                        idDesc, layoutSettingItem);
+            } catch (Throwable t) {
+                com.tencent.qqlitepro.util.Log.w("注入分享群聊入口失败: " + t);
+            }
+            /* 同时在左滑面板加「精华消息」入口 */
+            try {
+                addEssenceEntry(fragment, container, ctx, groupUin, groupName,
+                        idDesc, layoutSettingItem);
+            } catch (Throwable t) {
+                com.tencent.qqlitepro.util.Log.w("注入精华入口失败: " + t);
+            }
         } catch (Throwable th) {
             com.tencent.qqlitepro.util.Log.w("addGroupStatEntry 异常: " + th);
         }
+    }
+
+
+    /** 左滑面板注入「精华消息」条目 */
+    private static void addEssenceEntry(Object fragment,
+                                        android.widget.LinearLayout container,
+                                        android.content.Context ctx,
+                                        long groupUin, String groupName,
+                                        int idDesc, int layoutSettingItem) {
+        try {
+            if (container == null || ctx == null || idDesc == 0 || layoutSettingItem == 0) {
+                return;
+            }
+            /* 查重 */
+            for (int i = 0; i < container.getChildCount(); i++) {
+                android.view.View row = container.getChildAt(i);
+                android.widget.TextView d = (android.widget.TextView) row.findViewById(idDesc);
+                if (d != null && "精华消息".equals(String.valueOf(d.getText()))) {
+                    return;
+                }
+            }
+            android.view.View entry = android.view.LayoutInflater.from(ctx)
+                    .inflate(layoutSettingItem, container, false);
+            android.widget.TextView desc = (android.widget.TextView) entry.findViewById(idDesc);
+            if (desc != null) {
+                desc.setText("精华消息");
+            }
+            final long fUin = groupUin;
+            final String fName = groupName;
+            entry.setOnClickListener(new android.view.View.OnClickListener() {
+                @Override
+                public void onClick(android.view.View v) {
+                    try {
+                        com.tencent.qqlitepro.hook.SettingsInjector
+                                .openGroupEssence(v.getContext(), fUin, fName);
+                    } catch (Throwable t) {
+                        com.tencent.qqlitepro.util.Log.w("打开精华列表失败: " + t);
+                    }
+                }
+            });
+            container.addView(entry, Math.min(6, container.getChildCount()));
+            try {
+                java.lang.Class<?> cardCls = java.lang.Class.forName(
+                        "momoi.mod.qqpro.hook.view.CardMarginUnifyKt", false,
+                        ctx.getClassLoader());
+                for (java.lang.reflect.Method m : cardCls.getDeclaredMethods()) {
+                    if (m.getName().equals("cardMargin") && m.getParameterTypes().length == 1) {
+                        m.setAccessible(true);
+                        m.invoke(null, entry);
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            com.tencent.qqlitepro.util.Log.i("精华消息入口已注入: group=" + groupUin);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("addEssenceEntry 异常: " + t);
+        }
+    }
+
+    /** 左滑面板注入「分享群聊」条目 */
+    private static void addShareGroupEntry(Object fragment,
+                                           android.widget.LinearLayout container,
+                                           android.content.Context ctx,
+                                           long groupUin, String groupName,
+                                           int idDesc, int layoutSettingItem) {
+        try {
+            if (container == null || ctx == null || idDesc == 0 || layoutSettingItem == 0) {
+                return;
+            }
+            /* 查重 */
+            for (int i = 0; i < container.getChildCount(); i++) {
+                android.view.View row = container.getChildAt(i);
+                android.widget.TextView d = (android.widget.TextView) row.findViewById(idDesc);
+                if (d != null && "分享群聊".equals(String.valueOf(d.getText()))) {
+                    return;
+                }
+            }
+            android.view.View entry = android.view.LayoutInflater.from(ctx)
+                    .inflate(layoutSettingItem, container, false);
+            android.widget.TextView desc = (android.widget.TextView) entry.findViewById(idDesc);
+            if (desc != null) {
+                desc.setText("分享群聊");
+            }
+            final long fUin = groupUin;
+            final String fName = groupName;
+            final Object fFragment = fragment;
+            entry.setOnClickListener(new android.view.View.OnClickListener() {
+                @Override
+                public void onClick(android.view.View v) {
+                    try {
+                        /*
+                         * 打开自建全屏分享页，提供两种方式：
+                         *   1) 复制文字  → 走原有 shareGroupChat（拼装后复制剪贴板）
+                         *   2) 发送邀请  → 由宿主原生选择页 + inviteToGroup 接管
+                         */
+                        com.tencent.qqlitepro.ui.ShareGroupPage.show(
+                                v.getContext(),
+                                fFragment,
+                                fUin,
+                                fName,
+                                new com.tencent.qqlitepro.ui.ShareGroupPage.CopyAction() {
+                                    @Override
+                                    public void run(final com.tencent.qqlitepro.ui.ShareGroupPage.ResultSink done) {
+                                        try {
+                                            shareGroupChat(v.getContext(), fUin, fName, done);
+                                        } catch (Throwable t) {
+                                            com.tencent.qqlitepro.util.Log.w(
+                                                    "分享群聊: 复制文字失败 " + t);
+                                            if (done != null) {
+                                                done.finish(false, String.valueOf(t));
+                                            }
+                                        }
+                                    }
+                                });
+                    } catch (Throwable t) {
+                        com.tencent.qqlitepro.util.Log.w("分享群聊点击失败: " + t);
+                    }
+                }
+            });
+            container.addView(entry, Math.min(5, container.getChildCount()));
+            try {
+                java.lang.Class<?> cardCls = java.lang.Class.forName(
+                        "momoi.mod.qqpro.hook.view.CardMarginUnifyKt", false,
+                        ctx.getClassLoader());
+                for (java.lang.reflect.Method m : cardCls.getDeclaredMethods()) {
+                    if (m.getName().equals("cardMargin") && m.getParameterTypes().length == 1) {
+                        m.setAccessible(true);
+                        m.invoke(null, entry);
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            com.tencent.qqlitepro.util.Log.i("分享群聊入口已注入: group=" + groupUin);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("addShareGroupEntry 异常: " + t);
+        }
+    }
+
+    /**
+     * 分享群聊：拉群详情 → 取加群链接 → 按模板拼装 → 复制到剪贴板。
+     *
+     * 模板（换行分隔）：
+     *   群名称：xxx
+     *   群号：xxx
+     *   ...
+     *
+     *   加群链接：https://...
+     */
+    private static void shareGroupChat(final android.content.Context ctx,
+                                       final long groupUin,
+                                       final String fallbackName) {
+        shareGroupChat(ctx, groupUin, fallbackName, null);
+    }
+
+    /**
+     * 分享群聊（带结果回传）。
+     *
+     * @param sink 可空；非空时把最终结果（成功/失败 + 说明）回传给调用方
+     */
+    private static void shareGroupChat(final android.content.Context ctx,
+                                       final long groupUin,
+                                       final String fallbackName,
+                                       final com.tencent.qqlitepro.ui.ShareGroupPage.ResultSink sink) {
+        try {
+            final android.os.Handler h =
+                    new android.os.Handler(android.os.Looper.getMainLooper());
+            toastMsg(ctx, "正在获取群信息…");
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String text;
+                    try {
+                        text = buildGroupShareText(groupUin, fallbackName);
+                    } catch (Throwable t) {
+                        text = null;
+                        com.tencent.qqlitepro.util.Log.w("分享群聊: 构建失败 " + t);
+                    }
+                    final String finalText = text;
+                    h.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (finalText == null || finalText.isEmpty()) {
+                                toastMsg(ctx, "获取群信息失败");
+                                if (sink != null) {
+                                    sink.finish(false, "获取群信息失败");
+                                }
+                                return;
+                            }
+                            try {
+                                android.content.ClipboardManager cm =
+                                        (android.content.ClipboardManager) ctx
+                                                .getSystemService(
+                                                        android.content.Context.CLIPBOARD_SERVICE);
+                                if (cm != null) {
+                                    cm.setPrimaryClip(android.content.ClipData
+                                            .newPlainText("群分享", finalText));
+                                    toastMsg(ctx, "群详情已复制到剪贴板");
+                                    com.tencent.qqlitepro.util.Log.i(
+                                            "分享群聊: 已复制 group=" + groupUin);
+                                    if (sink != null) {
+                                        sink.finish(true, "已复制到剪贴板");
+                                    }
+                                } else {
+                                    if (sink != null) {
+                                        sink.finish(false, "剪贴板不可用");
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                toastMsg(ctx, "复制失败：" + t);
+                                if (sink != null) {
+                                    sink.finish(false, String.valueOf(t));
+                                }
+                            }
+                        }
+                    });
+                }
+            }, "qqmax-share-group").start();
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("shareGroupChat 失败: " + t);
+            if (sink != null) {
+                sink.finish(false, String.valueOf(t));
+            }
+        }
+    }
+
+    /** 拼装分享文本（后台线程执行，含网络请求） */
+    private static String buildGroupShareText(long groupUin, String fallbackName) {
+        StringBuilder sb = new StringBuilder(512);
+        String groupName = null;
+        try {
+            /* 群名：优先内核 GroupAllInfo.groupName，取不到用会话名兜底 */
+            java.lang.Object info =
+                    com.tencent.qqlitepro.http.QqKernel.getGroupInfoRobust(groupUin, 5000L);
+            if (info != null) {
+                groupName = strField(info, "groupName");
+            }
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("分享群聊: 取群信息失败 " + t);
+        }
+        if (groupName == null || groupName.trim().isEmpty()) {
+            groupName = fallbackName;
+        }
+        if (groupName == null || groupName.trim().isEmpty()) {
+            groupName = "（未知）";
+        }
+
+        /* 加群链接 */
+        String joinUrl = null;
+        try {
+            joinUrl = com.tencent.qqlitepro.net.FeedbackApi
+                    .fetchGroupJoinUrl(String.valueOf(groupUin));
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("分享群聊: 取加群链接失败 " + t);
+        }
+
+        /*
+         * 模板（严格三段式）：
+         *   群名称：xxx
+         *   群号：xxx
+         *   加群链接：xxx
+         *
+         *   来源于QQMax增强模块
+         *   官方群聊：801524531
+         */
+        sb.append("群名称：").append(groupName.trim()).append('\n');
+        sb.append("群号：").append(groupUin).append('\n');
+        sb.append("加群链接：")
+                .append(joinUrl == null ? "（获取失败）" : joinUrl)
+                .append('\n');
+        sb.append('\n');
+        sb.append("来源于QQMax增强模块").append('\n');
+        sb.append("官方群聊：801524531");
+        return sb.toString();
+    }
+
+    private static void appendGroupField(StringBuilder sb, String label,
+                                         String value, String fallback) {
+        String v = value;
+        if (v == null || v.trim().isEmpty() || "0".equals(v.trim())
+                || "null".equalsIgnoreCase(v.trim())) {
+            v = fallback;
+        }
+        if (v == null || v.trim().isEmpty()) {
+            v = "（无）";
+        }
+        sb.append(label).append('：').append(v.trim()).append('\n');
+    }
+
+    private static String memberStr(Object info) {
+        try {
+            int n = intField(info, "memberNum");
+            int max = intField(info, "maxMemberNum");
+            return max > 0 ? (n + " / " + max) : String.valueOf(n);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String roleStr(Object info) {
+        try {
+            Object r = de.robv.android.xposed.XposedHelpers.getObjectField(info, "cmdUinPrivilege");
+            if (r == null) {
+                return null;
+            }
+            String s = String.valueOf(r);
+            int ord = -1;
+            /* 常见枚举：OWNER / ADMIN / MEMBER */
+            if (s.contains("OWNER")) {
+                return "群主";
+            }
+            if (s.contains("ADMIN")) {
+                return "管理员";
+            }
+            if (s.contains("MEMBER")) {
+                return "成员";
+            }
+            return s;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String joinAuthStr(Object info) {
+        try {
+            String a = strField(info, "joinGroupAuth");
+            if (a == null || a.trim().isEmpty()) {
+                return null;
+            }
+            /* joinGroupAuth 是位掩码：1=允许任何人 2=需验证 4=不允许 */
+            try {
+                int v = Integer.parseInt(a.trim());
+                if (v == 1) {
+                    return "允许任何人加入";
+                }
+                if (v == 2) {
+                    return "需要验证信息";
+                }
+                if (v == 4) {
+                    return "不允许任何人加入";
+                }
+                if (v == 3) {
+                    return "需要验证或回答问题";
+                }
+            } catch (Throwable ignored) {
+            }
+            return a;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String strField(Object o, String name) {
+        try {
+            Object v = de.robv.android.xposed.XposedHelpers.getObjectField(o, name);
+            return v == null ? null : String.valueOf(v);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int intField(Object o, String name) {
+        try {
+            return de.robv.android.xposed.XposedHelpers.getIntField(o, name);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static long longField(Object o, String name) {
+        try {
+            return de.robv.android.xposed.XposedHelpers.getLongField(o, name);
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static boolean boolField(Object o, String name) {
+        try {
+            return de.robv.android.xposed.XposedHelpers.getBooleanField(o, name);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String firstNonEmpty(String... arr) {
+        for (String s : arr) {
+            if (s != null && !s.trim().isEmpty()) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    /** 时间戳（秒或毫秒）→ 可读时间；0 视为未设置 */
+    private static String timeStr(long ts) {
+        try {
+            if (ts <= 0) {
+                return null;
+            }
+            long ms = ts < 100000000000L ? ts * 1000L : ts;
+            java.text.SimpleDateFormat f =
+                    new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                            java.util.Locale.US);
+            return f.format(new java.util.Date(ms));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String timeStrFlag(long ts) {
+        return ts > 0 ? ("已开启（" + timeStr(ts) + "）") : "未开启";
     }
 
     /*
@@ -1178,6 +1611,105 @@ public final class UiPatcher {
 
     public static void patchBaseCell(java.lang.ClassLoader classLoader) {
         com.tencent.qqlitepro.hook.FakeMediaReceiver.init(classLoader);
+        /*
+         * ===== 消息气泡主题：hook 文字消息 cell 的绑定入口 =====
+         *
+         * 逆向确认宿主渲染路径（WatchTextItemCell.d）：
+         *   ViewGroup wrapper = (ViewGroup) widget.getLongClickWrapper();
+         *   if (纯文本或单表情) wrapper.setBackgroundResource(0);
+         *   else wrapper.setBackgroundResource(loc==0 ? bubble_guest_bg_new
+         *                                             : bubble_host_bg_new);
+         *
+         * 我们在 after 阶段覆盖它的背景，就能换成任意气泡图。
+         */
+        try {
+            /*
+             * ===== 气泡主题：hook 两条 bind 路径 =====
+             *
+             * 逆向确认（M2.5 dex xref）：
+             *   BaseWatchItemCell.i_0 → WatchTextItemCell.d(view, data, i, payloads)
+             *   d 里按内容类型给 getLongClickWrapper() 设背景：
+             *     纯文本/单表情 → setBackgroundResource(0)    （无背景 = 黑底白字）
+             *     其它          → setBackgroundResource(2114453831 / 2114453833)
+             *
+             * 为什么 hook 两条：
+             *   - d()：文字消息的直接渲染入口
+             *   - i_0：所有 cell 的统一 bind 入口（含 d）
+             *     在部分版本 i_0 可能内联了 d 的调用，只 hook d 会漏
+             *
+             * 我们在 after 里覆盖背景 → 纯文本也能有气泡。
+             */
+            int hooked = 0;
+            try {
+                java.lang.Class<?> textCellCls = java.lang.Class.forName(
+                        "com.tencent.watch.aio_impl.ui.cell.text.WatchTextItemCell",
+                        false, classLoader);
+                for (java.lang.reflect.Method m : textCellCls.getDeclaredMethods()) {
+                    if (!"d".equals(m.getName())) {
+                        continue;
+                    }
+                    java.lang.Class<?>[] ps = m.getParameterTypes();
+                    if (ps.length == 4 && ps[0] == android.view.View.class) {
+                        de.robv.android.xposed.XposedBridge.hookMethod(m, bubbleCellBindHook());
+                        hooked++;
+                        com.tencent.qqlitepro.util.Log.i(
+                                "气泡主题: 已 hook WatchTextItemCell.d");
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                java.lang.Class<?> baseCls = java.lang.Class.forName(
+                        "com.tencent.watch.aio_impl.ui.cell.base.BaseWatchItemCell",
+                        false, classLoader);
+                /*
+                 * 逆向确认的完整 bind 链（M2.5）：
+                 *   onCreateViewHolder$1.invoke()
+                 *     → BaseWatchItemCell.i(view, item, pos, payloads, lifecycle, owner)  ← 6 参入口
+                 *       → i_0_1_2_3(...)   （宿主魔改后的 900 指令大方法）
+                 *         → i_0_1_2(...)
+                 *           → i_0_1(...)
+                 *             → i_0(...)
+                 *               → d(view, item, pos, payloads)
+                 *
+                 * hook 链最顶端的 i()，保证一定被调用；
+                 * i_0 和 d 也一起 hook 作为兜底（不同 ROM 可能内联）。
+                 */
+                for (java.lang.reflect.Method m : baseCls.getDeclaredMethods()) {
+                    if (!"i".equals(m.getName())) {
+                        continue;
+                    }
+                    java.lang.Class<?>[] ps = m.getParameterTypes();
+                    if (ps.length == 6 && ps[0] == android.view.View.class) {
+                        de.robv.android.xposed.XposedBridge.hookMethod(m, bubbleCellBindHook());
+                        hooked++;
+                        com.tencent.qqlitepro.util.Log.i(
+                                "气泡主题: 已 hook BaseWatchItemCell.i（6 参入口）");
+                        break;
+                    }
+                }
+                for (java.lang.reflect.Method m : baseCls.getDeclaredMethods()) {
+                    if (!"i_0".equals(m.getName())) {
+                        continue;
+                    }
+                    java.lang.Class<?>[] ps = m.getParameterTypes();
+                    if (ps.length == 6 && ps[0] == android.view.View.class) {
+                        de.robv.android.xposed.XposedBridge.hookMethod(m, bubbleCellBindHook());
+                        hooked++;
+                        com.tencent.qqlitepro.util.Log.i(
+                                "气泡主题: 已 hook BaseWatchItemCell.i_0");
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            com.tencent.qqlitepro.util.Log.i("气泡主题: 共 hook " + hooked + " 个 bind 方法");
+            /* onMeasure 高度补偿：让 wrapper 高度包含上下 padding */
+            hookBubbleMeasure(classLoader);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("气泡主题: hook 文字 cell 失败 " + t);
+        }
         try {
             java.lang.reflect.Method[] baseMethods = java.lang.Class
                     .forName("com.tencent.watch.aio_impl.ui.cell.base.BaseWatchItemCell", false, classLoader)
@@ -1427,6 +1959,306 @@ public final class UiPatcher {
 
     private static de.robv.android.xposed.XC_MethodHook baseCellBindHook() {
         return new com.tencent.qqlitepro.hook.UiPatcher.AnonymousClass3();
+    }
+
+    /**
+     * 消息气泡主题的 cell 绑定 hook。
+     *
+     * 在宿主完成背景设置之后覆盖：
+     *   - wrapper 背景换成主题九宫格图
+     *   - 文字颜色换成主题配置色
+     *
+     * 关键点：
+     *   1) 必须在 afterHookedMethod（宿主已经把背景设完）
+     *   2) 视图复用时要能"还原"——宿主每次 bind 都会重设背景，
+     *      所以无主题时不用我们处理，宿主原生背景自然生效
+     *   3) 拿不到 wrapper / 主题未启用 → 直接返回，不动宿主
+     */
+    /** dp 转 px（气泡主题专用，避免依赖宿主 dp 工具） */
+    private static int dp2(android.content.Context ctx, float v) {
+        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    /** 主题九宫格的安全边距（来自素材标准布局 128x112） */
+    private static final int BUBBLE_PAD_H = 14;   // 横向（含尖角区域）
+    private static final int BUBBLE_PAD_V = 8;    // 纵向
+
+    /**
+     * ===== 气泡主题的两项布局修正（只针对文字消息）=====
+     *
+     * 逆向 AIOCellGroupWidget 的 onLayout（M2.5）：
+     *   昵称：layout(paddingLeft, 0, measuredWidth+paddingLeft, nickH) —— 无宽度限制
+     *   内容：layout(paddingLeft, nickH+2dp, ...)
+     * 高度 = 昵称高 + 2dp + 内容高，没有为气泡图预留内边距。
+     *
+     * 由此产生两个问题：
+     *   ① 长昵称折行 → 撑高整条消息，昵称文字"侵入"下方气泡区域
+     *      修复：昵称单行 + ellipsize + maxWidth
+     *   ② 内容直接贴 wrapper 边缘 → 文字压到气泡图的圆角/尖角上
+     *      修复：给 wrapper 设 padding（按素材 128x112 的安全区换算）
+     *
+     * 图片/视频/表情消息的 widget 不是 WatchTextGroupWidget，
+     * 在外层已被过滤，不会走到这里 —— 按用户要求不加气泡。
+     */
+    /**
+     * 给 widget 的 onMeasure 结果补上 padding 的高度。
+     *
+     * 背景：AIOCellGroupWidget.onMeasure 计算高度时不考虑自身 padding
+     *   （高度 = 昵称高 + 2dp + 内容高）。
+     * 我们给 wrapper 设了上下 padding，内容会被画进 padding 区，
+     * 超出 measuredHeight → 视觉上溢出气泡下边、上边被裁。
+     *
+     * 这里 hook onMeasure 的 after，把补回垂直 padding，
+     * 让 wrapper 实际占的高度包含 padding。
+     */
+    private static void hookBubbleMeasure(java.lang.ClassLoader cl) {
+        try {
+            java.lang.Class<?> cls = java.lang.Class.forName(
+                    "com.tencent.watch.aio_impl.ui.widget.AIOCellGroupWidget",
+                    false, cl);
+            de.robv.android.xposed.XposedBridge.hookAllMethods(cls, "onMeasure",
+                    new de.robv.android.xposed.XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Object self = param.thisObject;
+                                if (!(self instanceof android.view.View)) {
+                                    return;
+                                }
+                                android.view.View v = (android.view.View) self;
+                                /* 只处理启用了气泡主题的 */
+                                android.content.Context ctx =
+                                        com.tencent.qqlitepro.cache.MsgCache.appContext();
+                                if (ctx == null || com.tencent.qqlitepro.bubble.BubbleTheme
+                                        .getActiveId(ctx).isEmpty()) {
+                                    return;
+                                }
+                                /* 与 applyBubbleLayout 的 padding 对应：
+                                 * 顶部 0、底部 8dp，再给昵称区 2dp 余量 */
+                                int extra = dp2(ctx, 10);
+                                int oldH = v.getMeasuredHeight();
+                                if (oldH <= 0) {
+                                    return;
+                                }
+                                v.measure(
+                                        android.view.View.MeasureSpec.makeMeasureSpec(
+                                                v.getMeasuredWidth(),
+                                                android.view.View.MeasureSpec.EXACTLY),
+                                        android.view.View.MeasureSpec.makeMeasureSpec(
+                                                oldH + extra,
+                                                android.view.View.MeasureSpec.EXACTLY));
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+            com.tencent.qqlitepro.util.Log.i("气泡主题: 已 hook onMeasure 高度补偿");
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("气泡主题: onMeasure hook 失败 " + t);
+        }
+    }
+
+    private static void applyBubbleLayout(android.content.Context ctx,
+                                          Object widget,
+                                          android.view.View wrapper,
+                                          int locationType) {
+        /* --- 1) 昵称单行 + 限宽 --- */
+        try {
+            Object nick = de.robv.android.xposed.XposedHelpers
+                    .callMethod(widget, "getNickWidget", new Object[0]);
+            if (nick instanceof android.widget.TextView) {
+                android.widget.TextView nt = (android.widget.TextView) nick;
+                nt.setSingleLine(true);
+                nt.setMaxLines(1);
+                nt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                /* 160dp 屏，去掉头像区后可用约 110dp；再长就截断 */
+                nt.setMaxWidth(dp2(ctx, 110));
+            }
+        } catch (Throwable ignored) {
+        }
+
+        /* --- 2) wrapper padding（给气泡图的圆角/尖角留安全区） --- */
+        try {
+            if (wrapper instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) wrapper;
+                /*
+                 * 素材 128x112：横向安全区约 12%（尖角+圆角），纵向约 8%。
+                 * 按方向微调：左气泡左侧是尖角，右气泡右侧是尖角。
+                 */
+                int padTip = dp2(ctx, 16);
+                int padSide = dp2(ctx, 6);
+                int padVTop = 0;              /* 顶部不留：昵称/时间画在气泡外上方 */
+                int padVBottom = dp2(ctx, 8); /* 底部留：文字不能压到气泡下缘圆角 */
+                if (locationType == 0) {
+                    /* 对方：左尖角 */
+                    g.setPadding(padTip, padVTop, padSide, padVBottom);
+                } else {
+                    /* 自己：右尖角 */
+                    g.setPadding(padSide, padVTop, padTip, padVBottom);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static de.robv.android.xposed.XC_MethodHook bubbleCellBindHook() {
+        return new de.robv.android.xposed.XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    /*
+                     * 挂在两条 bind 路径上（d / i_0），
+                     * 参数一都是 WatchTextGroupWidget（或其子类）。
+                     */
+                    Object widget = (param.args == null || param.args.length < 1)
+                            ? null : param.args[0];
+                    if (widget == null) {
+                        return;
+                    }
+                    /*
+                     * ===== 只对文字消息应用气泡主题 =====
+                     *
+                     * 图片 / 视频 / 大表情消息的 widget 是
+                     * WatchPicGroupWidget 等（内容本身就是一张圆角图），
+                     * 如果再套一层气泡背景，会出现"图外面还有一圈黄泡"。
+                     * 只对 WatchTextGroupWidget（文字气泡容器）生效。
+                     */
+                    String wn = widget.getClass().getName();
+                    if (!wn.endsWith("WatchTextGroupWidget")) {
+                        return;
+                    }
+                    android.content.Context ctx =
+                            com.tencent.qqlitepro.cache.MsgCache.appContext();
+                    if (ctx == null) {
+                        return;
+                    }
+                    /* 主题未启用 → 保持宿主原样 */
+                    if (com.tencent.qqlitepro.bubble.BubbleTheme
+                            .getActiveId(ctx).isEmpty()) {
+                        return;
+                    }
+                    /* 取 wrapper（背景就设在这个 ViewGroup 上） */
+                    Object wrapperObj = null;
+                    try {
+                        wrapperObj = de.robv.android.xposed.XposedHelpers
+                                .callMethod(widget, "getLongClickWrapper", new Object[0]);
+                    } catch (Throwable t0) {
+                        /* i_0 路径里 widget 可能就是 wrapper 本身 */
+                        if (widget instanceof android.view.ViewGroup) {
+                            wrapperObj = widget;
+                        }
+                    }
+                    if (!(wrapperObj instanceof android.view.View)) {
+                        return;
+                    }
+                    android.view.View wrapper = (android.view.View) wrapperObj;
+                    /*
+                     * ===== 取气泡方向 =====
+                     *
+                     * getLocationType() 在 bind 阶段返回恒 0（实测），
+                     * 不可用。改用宿主自己的判定：
+                     *   WatchAIOMsgItem.h()
+                     *     = msgRecord.senderUid == 当前登录Uid
+                     *       || msgRecord.senderUin == 当前登录Uin
+                     * true = 自己发的（气泡在右），false = 对方（气泡在左）。
+                     *
+                     * 消息 item 在 hook 参数 args[1]（d 和 i 两个入口一致）。
+                     */
+                    int loc = 0;
+                    try {
+                        Object msgItem = (param.args != null && param.args.length >= 2)
+                                ? param.args[1] : null;
+                        if (msgItem != null) {
+                            /*
+                             * 双重判定（任一命中即算自己发的）：
+                             * 1) 宿主自己的 h() 方法（比较 senderUid/Uin 与当前登录）
+                             * 2) 我们自己的比较（msgRecord.senderUin == selfUin()）
+                             *    —— h() 在部分版本拿不到 runtime 会失败，
+                             *       用内核 senderUin 与模块缓存的 selfUin 兜底。
+                             */
+                            Object self = null;
+                            try {
+                                self = de.robv.android.xposed.XposedHelpers
+                                        .callMethod(msgItem, "h", new Object[0]);
+                            } catch (Throwable ignored) {
+                            }
+                            if (Boolean.TRUE.equals(self)) {
+                                loc = 1;
+                            } else {
+                                try {
+                                    Object rec = de.robv.android.xposed.XposedHelpers
+                                            .getObjectField(msgItem, "d");
+                                    long su = de.robv.android.xposed.XposedHelpers
+                                            .getLongField(rec, "senderUin");
+                                    String myUin =
+                                            com.tencent.qqlitepro.http.QqKernel.selfUin();
+                                    if (su > 0 && myUin != null
+                                            && String.valueOf(su).equals(myUin.trim())) {
+                                        loc = 1;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    android.graphics.drawable.Drawable d =
+                            com.tencent.qqlitepro.bubble.BubbleTheme
+                                    .getBubble(ctx, loc);
+                    if (d == null) {
+                        return;
+                    }
+                    /* 诊断：确认方向判断是否正确（上线前移除） */
+                    com.tencent.qqlitepro.util.Log.i("气泡: loc=" + loc
+                            + " widget=" + widget.getClass().getSimpleName());
+                    wrapper.setBackground(d);
+                    /*
+                     * ===== 三项布局修正 =====
+                     * 1) wrapper padding：九宫格气泡有自己的"安全区"
+                     *    （文字不能画到圆角/尖角上），给四周留 padding。
+                     * 2) 昵称单行 + ellipsize：长昵称换行会侵入下方气泡。
+                     * 3) 内容最小宽度：保证文字不会"挤到气泡外"。
+                     */
+                    applyBubbleLayout(ctx, widget, wrapper, loc);
+                    /* 文字颜色（拿到 contentWidget 才设置） */
+                    try {
+                        Object cw = de.robv.android.xposed.XposedHelpers
+                                .callMethod(widget, "getContentWidget", new Object[0]);
+                        if (cw instanceof android.widget.TextView) {
+                            android.widget.TextView tv = (android.widget.TextView) cw;
+                            int tc = com.tencent.qqlitepro.bubble.BubbleTheme
+                                    .getTextColor(ctx);
+                            if (tc != 0) {
+                                tv.setTextColor(tc);
+                            }
+                            /*
+                             * 防止文字横向溢出气泡：
+                             * contentWidget 的 maxWidth 是宿主设的 900
+                             * （ViewUtils.a.b(900)，px 单位），小屏上超过可用宽度。
+                             * 这里按「屏宽 - 头像区 - wrapper padding」重新限制。
+                             *
+                             * ★ 不能动 LayoutParams ★
+                             * AIOCellGroupWidget 是 FrameLayout，
+                             * 其子 view 的 LayoutParams 必须是 FrameLayout.LayoutParams；
+                             * 换成别的类型会在 onMeasure 里 ClassCastException
+                             * （实测崩溃：LinearLayout$LayoutParams → FrameLayout$LayoutParams）。
+                             * 只调 maxWidth，由宿主自己的 measure 逻辑处理宽度。
+                             */
+                            int screenW = ctx.getResources()
+                                    .getDisplayMetrics().widthPixels;
+                            int avail = screenW
+                                    - dp2(ctx, 44)     /* 头像 + 边距 */
+                                    - dp2(ctx, 16);    /* wrapper 左右 padding 合计 */
+                            if (avail > 0) {
+                                tv.setMaxWidth(avail);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                } catch (Throwable t) {
+                    com.tencent.qqlitepro.util.Log.w("气泡主题: bind 覆盖失败 " + t);
+                }
+            }
+        };
     }
 
     /* JADX INFO: Access modifiers changed from: private */
@@ -2164,6 +2996,23 @@ public final class UiPatcher {
     }
 
     /* JADX INFO: Access modifiers changed from: private */
+    /**
+     * 判断这个灰条是不是「撤回提示」。
+     *
+     * ===== 修复「偶尔出现被撤回消息的灰字提示」=====
+     *
+     * 旧实现有两个误判点：
+     *   1) 文本兜底用 text.contains("撤回") ——
+     *      任何含这两个字的普通消息（如聊天内容里聊到"撤回"）
+     *      都会被当成撤回提示，套上红框 + 【已撤回】前缀。
+     *   2) 反过来，当 revokeElement 存在但取不到原文时，
+     *      又保留宿主默认的灰字（"xxx 撤回了一条消息"），
+     *      于是用户还是能看到灰色系统提示 —— 这就是"灰字偶尔出现"。
+     *
+     * 现在：
+     *   - 主判据只看 grayTipElement.revokeElement 是否存在（结构判定，精确）
+     *   - 文本兜底收紧为「整条文本以撤回语结尾」的强特征匹配
+     */
     public static boolean isRecallTip(java.lang.Object obj, android.view.View view) {
         java.lang.CharSequence text;
         try {
@@ -2173,7 +3022,37 @@ public final class UiPatcher {
             }
         } catch (java.lang.Throwable unused) {
         }
-        return (view instanceof android.widget.TextView) && (text = ((android.widget.TextView) view).getText()) != null && text.toString().contains("撤回");
+        /* 文本兜底：只认"撤回了一条消息"/"撤回了一条成员消息"这类系统文案 */
+        try {
+            if (view instanceof android.widget.TextView) {
+                text = ((android.widget.TextView) view).getText();
+                if (text != null) {
+                    String s = text.toString().trim();
+                    if (s.isEmpty()) {
+                        return false;
+                    }
+                    /* 去除【已撤回】前缀后判断，避免我们处理过的被重复识别 */
+                    if (s.startsWith("【已撤回】")) {
+                        s = s.substring(5).trim();
+                    }
+                    /*
+                     * 强特征：
+                     *   - 长度不超过 40（系统提示通常很短，普通聊天不会这么巧）
+                     *   - 含"撤回"
+                     *   - 且形如 "xxx撤回了一条消息" / "xxx撤回了一条成员消息"
+                     */
+                    if (s.length() <= 40 && s.contains("撤回")
+                            && (s.contains("撤回了一条消息")
+                            || s.contains("撤回了一条成员消息")
+                            || s.contains("撤回了一条群消息")
+                            || s.endsWith("撤回"))) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static boolean hasRevokeElementIn(java.lang.Object obj) {
@@ -2231,6 +3110,15 @@ public final class UiPatcher {
                 }
             }
             if (strTakeForTip == null || strTakeForTip.isEmpty()) {
+                /*
+                 * 拿不到原文时不能就这样放着 ——
+                 * 宿主默认会显示"xxx 撤回了一条消息"的灰色系统提示，
+                 * 用户会看到一闪而过的灰字（这就是"偶尔出现灰字"的来源）。
+                 *
+                 * 这里先做一次延迟重试（原文可能还在写缓存）。
+                 * 若最终仍拿不到，由 retryTipIfMissing 的收尾逻辑
+                 * 统一改成「【已撤回】原文已不可用」，绝不保留灰字。
+                 */
                 retryTipIfMissing(view, obj, strSafeString, strSafeString2);
             }
             if (z) {
@@ -2249,6 +3137,20 @@ public final class UiPatcher {
                 resetGrayTipsStyle(textView);
             }
             if (strTakeForTip == null || strTakeForTip.isEmpty()) {
+                /*
+                 * ===== 修复「偶尔出现灰字提示」=====
+                 *
+                 * 旧实现这里直接 return，于是宿主默认文案
+                 * （"xxx 撤回了一条消息" 的灰色系统提示）原样留在界面上。
+                 * 而 retryTipIfMissing 的重试也可能全部失败（缓存没存到），
+                 * 那这条灰字就永久显示了。
+                 *
+                 * 现在保证：**只要判定是撤回消息，就一定改成我们的样式**。
+                 * 拿不到原文时用占位文案，而不是把宿主灰字留给用户。
+                 */
+                textView.setText("【已撤回】原文已不可用");
+                com.tencent.qqlitepro.util.Log.i("灰条原文缺失，使用占位文案: peer="
+                        + strSafeString + " tipId=" + strSafeString2);
                 return;
             }
             textView.setText("【已撤回】" + strTakeForTip);
@@ -2291,6 +3193,23 @@ public final class UiPatcher {
                 styleRecalledTip(view, obj, z);
             } else if (i < 3) {
                 retryTipIfMissing(view, obj, str, str2);
+            } else {
+                /*
+                 * 3 次重试全部失败（缓存里始终没有原文）。
+                 *
+                 * 旧实现这里什么都不做，宿主的灰色提示就一直留着 ——
+                 * 这正是"偶尔出现被撤回消息的灰字提示"的现场。
+                 *
+                 * 现在强制把文案改成占位，保证界面统一。
+                 */
+                try {
+                    if (view instanceof android.widget.TextView) {
+                        ((android.widget.TextView) view).setText("【已撤回】原文已不可用");
+                        com.tencent.qqlitepro.util.Log.i(
+                                "灰条重试耗尽，强制占位: peer=" + str + " tipId=" + str2);
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         } catch (java.lang.Throwable unused2) {
         }
@@ -3945,6 +4864,17 @@ public final class UiPatcher {
                 } catch (java.lang.Throwable th2) {
                     com.tencent.qqlitepro.util.Log.w("接管真实文件详情入口异常: " + th2);
                 }
+                /*
+                 * 群精华消息：长按菜单注入「设置/取消精华」行。
+                 * 仅群聊生效（peerUin 可解析出来）。
+                 */
+                try {
+                    com.tencent.qqlitepro.hook.UiPatcher.setMenuMsgRecord(obj2);
+                    com.tencent.qqlitepro.hook.UiPatcher.injectEssenceRow(
+                            view, objObjField, strSafeString);
+                } catch (java.lang.Throwable th4) {
+                    com.tencent.qqlitepro.util.Log.w("精华行注入异常: " + th4);
+                }
                 if (z) {
                     long[] jArr = {60, 180, 360, 600, 1000, 1600};
                     for (int i = 0; i < 6; i++) {
@@ -3972,6 +4902,293 @@ public final class UiPatcher {
             } catch (java.lang.Throwable th) {
                 com.tencent.qqlitepro.util.Log.w("注入长按编辑行失败: " + th);
             }
+        }
+    }
+
+    /**
+     * 长按菜单注入「设为/取消精华」行。
+     *
+     * @param menuView     菜单根 View
+     * @param msgRecord    消息记录对象（含 msgId / elements 等）
+     * @param msgIdText    msgId 字符串
+     */
+    private static void injectEssenceRow(android.view.View menuView,
+                                         Object msgRecord, String msgIdText) {
+        try {
+            if (menuView == null || msgRecord == null) {
+                return;
+            }
+            /*
+             * 只在群聊生效：从消息记录本身读 chatType / peerUin。
+             * msgRecord 可能是 MsgRecord 或它的包装（item.d），
+             * 字段名两种都要试。
+             */
+            int chatType = 0;
+            long peerUin = 0L;
+            String senderUid = "";
+            String senderName = "";
+            long msgSeq = 0L;
+            long msgTime = 0L;
+            int msgType = 9;
+            int subType = 0;
+            Object elementsRaw = null;
+            for (Object target : new Object[]{msgRecord,
+                    com.tencent.qqlitepro.util.Reflect.field(msgRecord, "d"),
+                    com.tencent.qqlitepro.util.Reflect.field(msgRecord, "a"),
+                    com.tencent.qqlitepro.util.Reflect.field(msgRecord, "msgRecord")}) {
+                if (target == null) {
+                    continue;
+                }
+                if (chatType == 0) {
+                    Object ct = com.tencent.qqlitepro.util.Reflect.field(target, "chatType");
+                    if (ct instanceof Number) {
+                        chatType = ((Number) ct).intValue();
+                    }
+                }
+                if (peerUin <= 0) {
+                    Object pu = com.tencent.qqlitepro.util.Reflect.field(target, "peerUin");
+                    if (pu instanceof Number) {
+                        peerUin = ((Number) pu).longValue();
+                    }
+                }
+                if (senderUid.isEmpty()) {
+                    Object su = com.tencent.qqlitepro.util.Reflect.field(target, "senderUid");
+                    if (su != null) {
+                        senderUid = String.valueOf(su);
+                    }
+                }
+                if (senderName.isEmpty()) {
+                    Object sn = com.tencent.qqlitepro.util.Reflect.field(target, "sendNickName");
+                    if (sn != null) {
+                        senderName = String.valueOf(sn);
+                    }
+                }
+                if (msgSeq <= 0) {
+                    Object ms = com.tencent.qqlitepro.util.Reflect.field(target, "msgSeq");
+                    if (ms instanceof Number) {
+                        msgSeq = ((Number) ms).longValue();
+                    }
+                }
+                if (msgTime <= 0) {
+                    Object mt = com.tencent.qqlitepro.util.Reflect.field(target, "msgTime");
+                    if (mt instanceof Number) {
+                        msgTime = ((Number) mt).longValue();
+                    }
+                }
+                if (msgType == 9) {
+                    Object mt2 = com.tencent.qqlitepro.util.Reflect.field(target, "msgType");
+                    if (mt2 instanceof Number) {
+                        msgType = ((Number) mt2).intValue();
+                    }
+                }
+                if (elementsRaw == null) {
+                    elementsRaw = com.tencent.qqlitepro.util.Reflect.field(target, "elements");
+                }
+            }
+            if (chatType != 2 || peerUin <= 0L) {
+                com.tencent.qqlitepro.util.Log.i("精华行: 非群聊(chatType=" + chatType
+                        + ")，跳过");
+                return;
+            }
+            /* msgIdText 是最可靠的 */
+            final String fMsgId = msgIdText == null ? "" : msgIdText.trim();
+            android.view.ViewGroup container = findMenuRowsContainer(menuView);
+            if (container == null) {
+                return;
+            }
+            android.content.Context ctx = menuView.getContext();
+            final long fUin = peerUin;
+
+            final long fChatType = chatType;
+            final String fSenderUid = senderUid;
+            final String fSenderName = senderName;
+            final long fSeq = msgSeq;
+            final long fTime = msgTime;
+            final int fMsgType = msgType;
+            final int fSubType = subType;
+            final Object fElements = elementsRaw;
+
+            /* 复用菜单行样式（与「编辑」行一致） */
+            android.widget.LinearLayout row = new android.widget.LinearLayout(ctx);
+            row.setOrientation(0);
+            row.setGravity(16);
+            int pad = dp(row, 18.0f);
+            int pad2 = dp(row, 12.0f);
+            row.setPadding(pad, pad2, pad, pad2);
+            row.setClickable(true);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(-2145115100);
+            bg.setCornerRadius(dp(row, 14.0f));
+            row.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(872415231), bg, bg));
+            final android.widget.ImageView icon = new android.widget.ImageView(ctx);
+            try {
+                icon.setImageResource(android.R.drawable.ic_menu_agenda);
+                icon.setColorFilter(-1, android.graphics.PorterDuff.Mode.SRC_IN);
+            } catch (Throwable ignored) {
+            }
+            row.addView(icon, new android.widget.LinearLayout.LayoutParams(
+                    dp(row, 22.0f), dp(row, 22.0f)));
+            final android.widget.TextView tv = new android.widget.TextView(ctx);
+            android.widget.LinearLayout.LayoutParams tvLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+            tvLp.leftMargin = dp(row, 12.0f);
+            tv.setText("设为精华");
+            tv.setTextColor(-1);
+            tv.setTextSize(15.0f);
+            tv.setIncludeFontPadding(false);
+            row.addView(tv, tvLp);
+
+            row.setOnClickListener(new android.view.View.OnClickListener() {
+                private volatile Boolean essenceState = null;   /* null=未查 */
+
+                @Override
+                public void onClick(android.view.View v) {
+                    try {
+                        final String gid = String.valueOf(fUin);
+                        toastMsg(v.getContext(), "正在处理…");
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    /*
+                                     * 第一次点击时查状态（这次 check 不浪费 ——
+                                     * 服务端 check 是轻量接口，1 次只占 1 个配额）。
+                                     * 之后再点就直接设/取消。
+                                     */
+                                    if (essenceState == null) {
+                                        final boolean ess =
+                                                com.tencent.qqlitepro.net.FeedbackApi.isEssence(
+                                                        gid, fMsgId);
+                                        essenceState = Boolean.valueOf(ess);
+                                        new android.os.Handler(android.os.Looper.getMainLooper())
+                                                .post(new Runnable() {
+                                                    @Override
+                                                    public void run() {
+                                                        try {
+                                                            tv.setText(ess ? "取消精华" : "设为精华");
+                                                            try {
+                                                                icon.setImageResource(ess
+                                                                        ? android.R.drawable.ic_menu_delete
+                                                                        : android.R.drawable.ic_menu_agenda);
+                                                            } catch (Throwable ignored) {}
+                                                        } catch (Throwable ignored) {}
+                                                    }
+                                                });
+                                        if (ess) {
+                                            /* 已是精华：提示用户再点一次即可取消 */
+                                            new android.os.Handler(
+                                                    android.os.Looper.getMainLooper())
+                                                    .post(new Runnable() {
+                                                        @Override
+                                                        public void run() {
+                                                            try {
+                                                                toastMsg(v.getContext(),
+                                                                        "该消息已是精华，再点一次可取消");
+                                                            } catch (Throwable ignored) {
+                                                            }
+                                                        }
+                                                    });
+                                            return;
+                                        }
+                                    }
+                                    final boolean cancel = essenceState.booleanValue();
+                                    final String err;
+                                    if (cancel) {
+                                        err = com.tencent.qqlitepro.net.FeedbackApi
+                                                .removeEssence(gid, fMsgId);
+                                    } else {
+                                        err = com.tencent.qqlitepro.net.FeedbackApi
+                                                .addEssenceDirect(gid, fMsgId, fSeq, fTime,
+                                                        (int) fChatType, fMsgType, fSubType,
+                                                        fSenderUid, fSenderName, fElements,
+                                                        selfUinSafe(), null);
+                                    }
+                                    new android.os.Handler(android.os.Looper.getMainLooper())
+                                            .post(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    try {
+                                                        if (err == null) {
+                                                            essenceState = Boolean.valueOf(!cancel);
+                                                            tv.setText(essenceState.booleanValue()
+                                                                    ? "取消精华" : "设为精华");
+                                                            try {
+                                                                icon.setImageResource(
+                                                                        essenceState.booleanValue()
+                                                                        ? android.R.drawable.ic_menu_delete
+                                                                        : android.R.drawable.ic_menu_agenda);
+                                                            } catch (Throwable ignored) {}
+                                                            toastMsg(v.getContext(),
+                                                                    cancel ? "已取消精华" : "已设为精华");
+                                                        } else {
+                                                            /* 显示服务端真实原因（含限流提示） */
+                                                            toastMsg(v.getContext(),
+                                                                    "操作失败: " + err);
+                                                        }
+                                                    } catch (Throwable ignored) {
+                                                    }
+                                                }
+                                            });
+                                } catch (Throwable t) {
+                                    com.tencent.qqlitepro.util.Log.w(
+                                            "精华状态查询/操作失败: " + t);
+                                    new android.os.Handler(android.os.Looper.getMainLooper())
+                                            .post(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    try {
+                                                        toastMsg(v.getContext(),
+                                                                "操作失败: " + t);
+                                                    } catch (Throwable ignored) {}
+                                                }
+                                            });
+                                }
+                            }
+                        }, "essence-op").start();
+                    } catch (Throwable t) {
+                        com.tencent.qqlitepro.util.Log.w("精华操作点击异常: " + t);
+                    }
+                }
+            });
+
+            /*
+             * 注意：这里不再主动调 check 接口查询精华状态。
+             * 原因：服务端对 /api/essence/* 有 IP 限流，
+             * 每次长按都 check 会很快触发 429（实测 3 次长按就限流），
+             * 导致后续「设为精华」也一起失败。
+             *
+             * 改为「点击后首次判断」：
+             *   点击 → 先查一次 check → 是精华则取消，否则设置。
+             * 结果缓存在点击回调里，同一菜单不重复查。
+             */
+
+            android.widget.LinearLayout.LayoutParams lp =
+                    new android.widget.LinearLayout.LayoutParams(-1, -2);
+            lp.leftMargin = dp(row, 10.0f);
+            lp.rightMargin = dp(row, 10.0f);
+            lp.topMargin = dp(row, 6.0f);
+            container.addView(row, lp);
+            com.tencent.qqlitepro.util.Log.i("精华行: 已注入 msgId=" + fMsgId
+                    + " group=" + fUin);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("injectEssenceRow 异常: " + t);
+        }
+    }
+
+    /** 当前菜单对应的消息记录（由长按 hook 上下文传入） */
+    private static volatile Object sCurrentMenuMsgRecord = null;
+    private static Object msgRecordOf() {
+        return sCurrentMenuMsgRecord;
+    }
+    static void setMenuMsgRecord(Object rec) {
+        sCurrentMenuMsgRecord = rec;
+    }
+
+    private static String selfUinSafe() {
+        try {
+            return com.tencent.qqlitepro.http.QqKernel.selfUin();
+        } catch (Throwable ignored) {
+            return "";
         }
     }
 
