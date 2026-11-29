@@ -31,6 +31,32 @@ public final class MediaPickerHook {
         return sPatched;
     }
 
+    /**
+     * 通用「文件选择结果」回调注册。
+     *
+     * 其他功能（如气泡主题导入）可以注册自己的 requestCode + 回调，
+     * onActivityResult 命中时按 requestCode 分发。
+     *
+     * @param requestCode 本次请求要用的requestCode（必须唯一）
+     * @param cb          选择结果回调（主线程调用；uri 为所选文件，取消时为 null）
+     */
+    public static synchronized void registerResultCallback(int requestCode,
+            ResultCallback cb) {
+        if (cb == null) {
+            sCallbacks.remove(requestCode);
+        } else {
+            sCallbacks.put(requestCode, cb);
+        }
+    }
+
+    /** 文件选择结果回调 */
+    public interface ResultCallback {
+        void onResult(android.net.Uri uri);
+    }
+
+    private static final java.util.Map<Integer, ResultCallback> sCallbacks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private MediaPickerHook() {
     }
 
@@ -50,6 +76,8 @@ public final class MediaPickerHook {
             }
             try {
                 de.robv.android.xposed.XposedHelpers.findAndHookMethod(java.lang.Class.forName(CLS_SETTING_FRAME, false, classLoader), "onViewCreated", new java.lang.Object[]{android.view.View.class, android.os.Bundle.class, new com.tencent.qqlitepro.hook.MediaPickerHook.AnonymousClass2()});
+                /* 设置页也要能收到文件选择回传（气泡主题导入等） */
+                hookResult(java.lang.Class.forName(CLS_SETTING_FRAME, false, classLoader));
             } catch (java.lang.Throwable th2) {
                 com.tencent.qqlitepro.util.Log.w("聊天设置页 hook 安装失败: " + th2);
             }
@@ -119,7 +147,29 @@ public final class MediaPickerHook {
         if (objArr == null || objArr.length <= 0) {
             return;
         }
-        if (((java.lang.Integer) objArr[0]).intValue() != REQ_MEDIA_PICK) {
+        int reqCode = ((java.lang.Integer) objArr[0]).intValue();
+        /*
+         * 通用回调分发：其他功能注册的 requestCode 优先处理，
+         * 命中后不进入媒体选择器的原有逻辑。
+         */
+        com.tencent.qqlitepro.hook.MediaPickerHook.ResultCallback cb =
+                sCallbacks.get(Integer.valueOf(reqCode));
+        if (cb != null) {
+            int result = objArr.length > 1 ? ((java.lang.Integer) objArr[1]).intValue() : 0;
+            Object intentObj = objArr.length > 2 ? objArr[2] : null;
+            android.net.Uri uri = (result == -1 && intentObj instanceof android.content.Intent)
+                    ? ((android.content.Intent) intentObj).getData() : null;
+            com.tencent.qqlitepro.util.Log.i("文件选择器(通用): req=" + reqCode
+                    + " result=" + result + " uri=" + uri);
+            try {
+                cb.onResult(uri);
+            } catch (Throwable t) {
+                com.tencent.qqlitepro.util.Log.w("文件选择器回调异常: " + t);
+            }
+            sCallbacks.remove(Integer.valueOf(reqCode));
+            return;
+        }
+        if (reqCode != REQ_MEDIA_PICK) {
             return;
         }
         int iIntValue = objArr.length > 1 ? ((java.lang.Integer) objArr[1]).intValue() : 0;
