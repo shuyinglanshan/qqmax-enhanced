@@ -337,6 +337,20 @@ public final class AvatarHook {
         }, "qqmax-dl").start();
     }
 
+    /** 后台线程安全 Toast（必须回主线程，否则 Can't create handler inside thread） */
+    private static void toastOnMain(final android.content.Context context, final String msg, final int dur) {
+        try {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        android.widget.Toast.makeText(context, msg, dur).show();
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
     private static void doDownloadAndSave(android.content.Context context, java.lang.String str) {
         try {
             /* 视频链接 -> 视频保存路径；图片链接 -> 图片保存路径 */
@@ -361,7 +375,7 @@ public final class AvatarHook {
             httpURLConnection.setRequestProperty("User-Agent", "Mozilla/5.0 (Android)");
             int code = httpURLConnection.getResponseCode();
             if (code < 200 || code >= 300) {
-                android.widget.Toast.makeText(context, "下载失败：服务器返回 " + code, 0).show();
+                toastOnMain(context, "下载失败：服务器返回 " + code, android.widget.Toast.LENGTH_SHORT);
                 httpURLConnection.disconnect();
                 return;
             }
@@ -378,11 +392,11 @@ public final class AvatarHook {
                     httpURLConnection.disconnect();
                     if (file2.length() <= 0) {
                         file2.delete();
-                        android.widget.Toast.makeText(context, "下载失败：返回内容为空", 0).show();
+                        toastOnMain(context, "下载失败：返回内容为空", android.widget.Toast.LENGTH_SHORT);
                         return;
                     }
                     com.tencent.qqlitepro.util.Log.i("图片已下载保存: " + file2.getAbsolutePath());
-                    android.widget.Toast.makeText(context, "已保存到 " + file2.getAbsolutePath(), 1).show();
+                    toastOnMain(context, "已保存到 " + file2.getAbsolutePath(), android.widget.Toast.LENGTH_LONG);
                     return;
                 }
             }
@@ -392,7 +406,7 @@ public final class AvatarHook {
             if (msg == null || msg.trim().isEmpty()) {
                 msg = th.getClass().getSimpleName();
             }
-            android.widget.Toast.makeText(context, "下载失败: " + msg, 0).show();
+            toastOnMain(context, "下载失败: " + msg, android.widget.Toast.LENGTH_SHORT);
         }
     }
 }
