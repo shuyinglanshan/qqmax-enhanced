@@ -677,6 +677,20 @@ public final class QzoneDynamicHook {
 
     /** 延迟重试安装（WatchPicElementExtKt 在别的 dex，早期解析会失败） */
     public static void installOperationMoreHookDelayed(final java.lang.ClassLoader cl) {
+        /*
+         * 防重复调度（否则日志被刷爆）。
+         *
+         * 调用链：MainHook.retryLateInstalls() 在**每次 onResume** 都会调用
+         * QzoneDynamicHook.patch()，而 patch() 又调本方法。
+         * 原来本方法没有任何去重，每次 onResume 都新起一条
+         * 「3 秒后开始、最多重试 12 次、间隔 5 秒」的循环 ——
+         * 于是重试任务越堆越多，实测日志里每秒一条
+         * 「更多操作菜单 hook 安装失败(将重试)」，连刷几十条。
+         */
+        if (sOperationMoreScheduled) {
+            return;
+        }
+        sOperationMoreScheduled = true;
         final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
         final int[] tries = {0};
         Runnable r = new Runnable() {
@@ -686,11 +700,22 @@ public final class QzoneDynamicHook {
                 boolean ok = installOperationMoreHookOnce(cl);
                 if (!ok && tries[0] < 12) {
                     h.postDelayed(this, 5000L);
+                } else if (!ok) {
+                    /*
+                     * 12 次都失败：这个 dex 在当前宿主版本里确实不存在
+                     * （看护版 M2.5 没有 SingleLineTextView / WatchPicElementExtKt）。
+                     * 放弃并不再重试，只留一条日志，避免无意义的循环消耗。
+                     */
+                    com.tencent.qqlitepro.util.Log.i(
+                            "动态点赞: 更多操作菜单在本宿主版本不可用，已放弃重试");
                 }
             }
         };
         h.postDelayed(r, 3000L);
     }
+
+    /** 延迟调度是否已启动（防止 onResume 反复叠加） */
+    private static volatile boolean sOperationMoreScheduled = false;
 
     private static boolean installOperationMoreHookOnce(java.lang.ClassLoader cl) {
         if (sOperationMoreHooked) {
