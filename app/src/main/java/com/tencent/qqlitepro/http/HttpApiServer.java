@@ -495,6 +495,59 @@ public final class HttpApiServer {
                                 jsonObject.addProperty(com.sun.mail.imap.IMAPStore.ID_VERSION, java.lang.Long.valueOf(com.tencent.qqlitepro.util.Config.settingsVersion()));
                                 jsonObject.addProperty("port", java.lang.Integer.valueOf(sPort));
                                 jsonObjectEnvelope = envelope(0, "ok", jsonObject);
+                            } else if ("GET".equals(request.method)
+                                    && request.path != null
+                                    && request.path.startsWith("/api/group_info")) {
+                                /*
+                                 * 群信息探测端点（宿主内核能力实测）：
+                                 *   /api/group_info?g=907491503
+                                 * 返回 GroupAllInfo 的全部可读字段
+                                 */
+                                try {
+                                    java.util.Map<String, String> q = parseQuery(request.query);
+                                    long g = 0L;
+                                    try {
+                                        g = Long.parseLong(q.get("g"));
+                                    } catch (Throwable ignored) {
+                                    }
+                                    com.google.gson.JsonObject jo =
+                                            new com.google.gson.JsonObject();
+                                    if (g <= 0) {
+                                        jo.addProperty("ok", false);
+                                        jo.addProperty("error", "缺少参数 g（群号）");
+                                        jsonObjectEnvelope = envelope(0, "ok", jo);
+                                    } else {
+                                        Object info = com.tencent.qqlitepro.http.QqKernel
+                                                .getGroupAllInfoEx(g, 8000L);
+                                        if (info == null) {
+                                            jo.addProperty("ok", false);
+                                            jo.addProperty("group", g);
+                                            jo.addProperty("error",
+                                                    "获取失败（内核未返回，可能不在该群）");
+                                        } else {
+                                            java.util.LinkedHashMap<String, String> map =
+                                                    com.tencent.qqlitepro.http.QqKernel
+                                                            .describeGroupAllInfo(info);
+                                            jo.addProperty("ok", true);
+                                            jo.addProperty("group", g);
+                                            jo.addProperty("fieldsCount", map.size());
+                                            com.google.gson.JsonObject f =
+                                                    new com.google.gson.JsonObject();
+                                            for (java.util.Map.Entry<String, String> e
+                                                    : map.entrySet()) {
+                                                f.addProperty(e.getKey(), e.getValue());
+                                            }
+                                            jo.add("fields", f);
+                                        }
+                                        jsonObjectEnvelope = envelope(0, "ok", jo);
+                                    }
+                                } catch (Throwable t) {
+                                    com.google.gson.JsonObject jo =
+                                            new com.google.gson.JsonObject();
+                                    jo.addProperty("ok", false);
+                                    jo.addProperty("error", String.valueOf(t));
+                                    jsonObjectEnvelope = envelope(0, "ok", jo);
+                                }
                             } else if ("GET".equals(request.method) && "/api/sessions".equals(request.path)) {
                                 com.google.gson.JsonObject jsonObject2 = new com.google.gson.JsonObject();
                                 jsonObject2.add("sessions", fetchSessions());
