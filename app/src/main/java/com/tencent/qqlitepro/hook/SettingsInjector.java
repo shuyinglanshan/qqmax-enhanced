@@ -32,6 +32,10 @@ public final class SettingsInjector {
     private static final int PAGE_NOTICE = 11;
     private static final int PAGE_NOTICE_DETAIL = 12;
     private static final int PAGE_NOTICE_NODES = 21;
+    /** 内测资格申请（虚拟页，用 Dialog 实现） */
+    private static final int PAGE_BETA = 78;
+    /** 消息气泡主题（虚拟页，Dialog 实现） */
+    private static final int PAGE_BUBBLE = 79;
     private static final int PAGE_PLUGIN = 13;
     private static final int PAGE_PORT = 3;
     private static final int PAGE_QZDYNAMIC = 15;
@@ -163,6 +167,1363 @@ public final class SettingsInjector {
     private static volatile android.widget.EditText sStatDays;
 
     /** 群聊消息数据界面：总数/排行/天数自定义/截图发送 */
+
+    /**
+     * 打开群精华消息列表（左滑面板「精华消息」入口）。
+     */
+    public static void openGroupEssence(final android.content.Context context,
+                                        final long groupUin, final String groupName) {
+        try {
+            final android.app.Dialog d = new android.app.Dialog(context);
+            d.requestWindowFeature(1);
+            d.setCanceledOnTouchOutside(true);
+
+            android.widget.LinearLayout root = new android.widget.LinearLayout(context);
+            root.setOrientation(1);
+            root.setBackgroundColor(0xFF111316);
+            int pad = dp(context, 14.0f);
+            root.setPadding(pad, dp(context, 10.0f), pad, dp(context, 12.0f));
+
+            /* 标题栏 */
+            android.widget.LinearLayout header = new android.widget.LinearLayout(context);
+            header.setOrientation(0);
+            header.setGravity(16);
+            android.widget.TextView title = text(context, "精华消息", TITLE, 17.0f, 3);
+            header.addView(title, new android.widget.LinearLayout.LayoutParams(0, -2, 1.0f));
+            android.widget.TextView close = text(context, "关闭", ACCENT, 13.0f, 17);
+            close.setOnClickListener(new android.view.View.OnClickListener() {
+                @Override
+                public void onClick(android.view.View v) {
+                    try { d.dismiss(); } catch (Throwable ignored) {}
+                }
+            });
+            header.addView(close);
+            root.addView(header, rootLp());
+            root.addView(text(context, groupName + "（" + groupUin + "）", SUB, 12.0f, 3),
+                    withTop(context, 2.0f));
+
+            /* 列表区 */
+            final android.widget.LinearLayout listBox = new android.widget.LinearLayout(context);
+            listBox.setOrientation(1);
+            android.widget.ScrollView sv = new android.widget.ScrollView(context);
+            sv.addView(listBox);
+            root.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1.0f));
+
+            /* 加载提示 */
+            final android.widget.TextView loading = text(context, "加载中…", HINT, 13.0f, 17);
+            root.addView(loading, withTop(context, 6.0f));
+
+            d.setContentView(root);
+            if (d.getWindow() != null) {
+                android.view.WindowManager.LayoutParams a = d.getWindow().getAttributes();
+                a.width = -1;
+                a.height = -1;
+                d.getWindow().setAttributes(a);
+                d.getWindow().setBackgroundDrawable(
+                        new android.graphics.drawable.ColorDrawable(0xFF111316));
+            }
+            d.show();
+
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final java.util.List<com.tencent.qqlitepro.net.FeedbackApi.EssenceItem>
+                            list = com.tencent.qqlitepro.net.FeedbackApi
+                            .listEssence(String.valueOf(groupUin), 100, null);
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                            .post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        loading.setVisibility(android.view.View.GONE);
+                                        if (list.isEmpty()) {
+                                            loading.setVisibility(android.view.View.VISIBLE);
+                                            loading.setText("本群暂无精华消息");
+                                            return;
+                                        }
+                                        for (com.tencent.qqlitepro.net.FeedbackApi.EssenceItem e
+                                                : list) {
+                                            listBox.addView(essenceRow(context, e, d));
+                                        }
+                                        com.tencent.qqlitepro.util.Log.i("精华列表: 已显示 "
+                                                + list.size() + " 条 group=" + groupUin);
+                                    } catch (Throwable t) {
+                                        loading.setText("渲染失败: " + t);
+                                    }
+                                }
+                            });
+                }
+            }, "essence-list").start();
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("openGroupEssence 失败: " + t);
+        }
+    }
+
+    /** 执行「取消精华」请求（带二次确认后才调用） */
+    private static void doRemoveEssence(final android.content.Context c,
+                                        final android.app.Dialog dialog,
+                                        final com.tencent.qqlitepro.net.FeedbackApi.EssenceItem e) {
+        try {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final String err = com.tencent.qqlitepro.net.FeedbackApi
+                            .removeEssence(e.groupId, e.msgId);
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                            .post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        toast(c, err == null
+                                                ? "已取消精华" : "操作失败: " + err);
+                                        if (err == null) {
+                                            try {
+                                                openGroupEssence(c,
+                                                        Long.parseLong(e.groupId), "");
+                                            } catch (Throwable ignored) {
+                                            }
+                                            try {
+                                                if (dialog != null) dialog.dismiss();
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
+                }
+            }, "essence-del").start();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 判断这条精华是不是「我」设置的（决定能否长按取消）。
+     *
+     * ===== 安全优先原则 =====
+     * 这是**破坏性操作**，一旦误判就会删掉别人设的精华（实测已发生）。
+     * 所以采用最保守的策略：只有**确凿证明是我设的**才允许删除。
+     *
+     * 判定链（全部满足才返回 true）：
+     *   1) markedBy 非空
+     *   2) 能拿到当前登录 QQ 号（拿不到就不允许删）
+     *   3) markedBy 与我的 QQ 号 / uid **完全相等**
+     *
+     * 任何一步失败 → 返回 false（不允许删）。
+     */
+    private static boolean isEssenceOwnedByMe(
+            com.tencent.qqlitepro.net.FeedbackApi.EssenceItem e) {
+        try {
+            if (e == null) {
+                return false;
+            }
+            String by = e.markedBy == null ? "" : e.markedBy.trim();
+            if (by.isEmpty()) {
+                return false;
+            }
+            String myUin = null;
+            String myUid = null;
+            try {
+                myUin = com.tencent.qqlitepro.http.QqKernel.selfUin();
+            } catch (Throwable ignored) {
+            }
+            try {
+                myUid = com.tencent.qqlitepro.http.QqKernel.selfUidPublic();
+            } catch (Throwable ignored) {
+            }
+            myUin = myUin == null ? "" : myUin.trim();
+            myUid = myUid == null ? "" : myUid.trim();
+
+            /* 拿不到自己的身份 → 无法判断 → 保守禁止 */
+            if (myUin.isEmpty() && myUid.isEmpty()) {
+                com.tencent.qqlitepro.util.Log.w(
+                        "精华权限: 拿不到自身 QQ 号/uid，禁止取消（保守）"
+                                + " markedBy=" + by);
+                return false;
+            }
+            boolean hit = (!myUin.isEmpty() && by.equals(myUin))
+                    || (!myUid.isEmpty() && by.equals(myUid));
+            com.tencent.qqlitepro.util.Log.i("精华权限: markedBy=" + by
+                    + " myUin=" + myUin + " myUid=" + myUid
+                    + " → " + (hit ? "本人" : "他人"));
+            return hit;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 精华列表单行 */
+    private static android.view.View essenceRow(android.content.Context ctx,
+                                                final com.tencent.qqlitepro.net.FeedbackApi.EssenceItem e,
+                                                final android.app.Dialog dialog) {
+        android.widget.LinearLayout card = filledCard(ctx);
+        card.setOrientation(1);
+        card.setPadding(dp(ctx, 12.0f), dp(ctx, 10.0f), dp(ctx, 12.0f), dp(ctx, 10.0f));
+
+        /* 第一行：发送者 + 时间 */
+        android.widget.TextView meta = text(ctx,
+                (e.senderName == null || e.senderName.isEmpty() ? e.sender : e.senderName)
+                        + "  ·  " + essTimeStr(e.msgTime), ACCENT, 12.0f, 3);
+        card.addView(meta, rootLp());
+
+        /*
+         * 第二区：完整内容渲染（从 e.elements JSON 重建，支持全部消息类型）。
+         * 图片/视频/GIF 显示缩略图，表情显示文本，文本显示全文（不截断）。
+         */
+        android.widget.LinearLayout contentView = essenceContentView(ctx, e);
+        if (contentView != null) {
+            card.addView(contentView, withTop(ctx, 4.0f));
+        } else {
+            /* elements 解析失败 → 回退到摘要文本 */
+            String summary = e.summary == null || e.summary.isEmpty() ? e.content : e.summary;
+            android.widget.TextView body = text(ctx,
+                    summary == null || summary.isEmpty() ? "（无内容）" : summary, TITLE, 14.0f, 3);
+            body.setSingleLine(false);
+            body.setMaxLines(4);
+            body.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            card.addView(body, withTop(ctx, 4.0f));
+        }
+
+        /* 第三行：备注 */
+        StringBuilder sb = new StringBuilder();
+        if (e.elementTypes != null && !e.elementTypes.isEmpty()) {
+            String labels = essTypeLabels(e.elementTypes);
+            if (!labels.isEmpty()) {
+                sb.append("类型: ").append(labels);
+            }
+        }
+        if (e.remark != null && !e.remark.isEmpty()) {
+            sb.append(sb.length() > 0 ? "  ·  " : "").append("备注: ").append(e.remark);
+        }
+        if (sb.length() > 0) {
+            card.addView(text(ctx, sb.toString(), HINT, 11.0f, 3), withTop(ctx, 3.0f));
+        }
+
+        /* 长按：取消精华（仅限自己设置的） */
+        final boolean canRemove = isEssenceOwnedByMe(e);
+        card.setOnLongClickListener(new android.view.View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(android.view.View v) {
+                /*
+                 * ===== 修复「别人设的精华也能长按删除」=====
+                 *
+                 * 精华条目的 markedBy 记录"谁把它设为精华"。
+                 * 只有 markedBy == 自己的 QQ 号时才允许取消，
+                 * 否则长按只提示，不发请求。
+                 *
+                 * 旧实现完全不判断 markedBy，任何人长按都能删掉别人设的精华，
+                 * 这在多人群里是很严重的越权问题。
+                 */
+                if (!canRemove) {
+                    try {
+                        toast(v.getContext(), "只能取消自己设置的精华");
+                    } catch (Throwable ignored) {
+                    }
+                    return true;
+                }
+                /*
+                 * 二次确认：这是破坏性操作，不能长按就删。
+                 * 旧实现长按直接发删除请求，误触/误判都会丢数据。
+                 */
+                try {
+                    final android.content.Context c0 = v.getContext();
+                    new android.app.AlertDialog.Builder(c0)
+                            .setTitle("取消精华")
+                            .setMessage("确定把这条消息从精华列表移除？")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("确定移除", new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface dia, int w) {
+                                    doRemoveEssence(c0, dialog, e);
+                                }
+                            })
+                            .show();
+                } catch (Throwable t) {
+                    /* AlertDialog 不可用时降级直接删（极少见） */
+                    doRemoveEssence(v.getContext(), dialog, e);
+                }
+                return true;
+            }
+        });
+
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(ctx, 8.0f);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    /**
+     * 从精华条目的 elements JSON 重建完整内容视图。
+     * 支持：文本（全文）、@、图片、视频、语音、文件、表情、商城表情、
+     *       回复、卡片、Markdown、合并转发、GIF、灰条。
+     *
+     * @return 内容视图；JSON 解析失败返回 null（调用方回退到摘要）
+     */
+    private static android.widget.LinearLayout essenceContentView(
+            android.content.Context ctx,
+            com.tencent.qqlitepro.net.FeedbackApi.EssenceItem e) {
+        try {
+            if (e.elements == null || e.elements.trim().isEmpty()) {
+                return null;
+            }
+            String raw = e.elements.trim();
+            org.json.JSONArray arr;
+            if (raw.startsWith("[")) {
+                arr = new org.json.JSONArray(raw);
+            } else {
+                /* 兼容服务端返回字符串化的 JSON */
+                arr = new org.json.JSONArray(raw);
+            }
+            if (arr.length() == 0) {
+                return null;
+            }
+            android.widget.LinearLayout box = new android.widget.LinearLayout(ctx);
+            box.setOrientation(1);
+            int rendered = 0;
+            for (int i = 0; i < arr.length() && i < 12; i++) {
+                org.json.JSONObject el = arr.optJSONObject(i);
+                if (el == null) continue;
+                int type = el.optInt("elementType", 0);
+                android.view.View v = renderEssenceElement(ctx, type, el);
+                if (v != null) {
+                    box.addView(v);
+                    rendered++;
+                }
+            }
+            if (rendered == 0) {
+                return null;
+            }
+            return box;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("精华内容解析失败: " + t);
+            return null;
+        }
+    }
+
+    /** 渲染单个 MsgElement */
+    private static android.view.View renderEssenceElement(
+            android.content.Context ctx, int type, org.json.JSONObject el) {
+        try {
+            /*
+             * 宿主 elementType 编号在不同 QQ 版本间并不稳定（实测看护版：
+             * 11 = marketFaceElement 动态/商城表情，19 = 录音，21 = 表情气泡，
+             * 22 = 位置）。因此改为「先按字段名识别」——只要 JSON 里出现
+             * 对应 element 对象就直接渲染，elementType 仅作兜底。
+             */
+            android.view.View byField = renderEssenceElementByField(ctx, el);
+            if (byField != null) {
+                return byField;
+            }
+            switch (type) {
+                case 1: {   /* 文本 / @ */
+                    org.json.JSONObject t = el.optJSONObject("textElement");
+                    if (t == null) return null;
+                    String content = t.optString("content", "");
+                    if (content.isEmpty()) return null;
+                    android.widget.TextView tv = text(ctx, content, TITLE, 14.0f, 3);
+                    tv.setSingleLine(false);
+                    tv.setMaxLines(20);
+                    return tv;
+                }
+                case 2: {   /* 图片 */
+                    org.json.JSONObject p = el.optJSONObject("picElement");
+                    if (p == null) return null;
+                    return essenceMediaView(ctx, p, "🖼 [图片]");
+                }
+                case 5: {   /* 视频 */
+                    org.json.JSONObject v = el.optJSONObject("videoElement");
+                    if (v == null) return null;
+                    return essenceMediaView(ctx, v, "🎬 [视频]");
+                }
+                case 13: {  /* GIF */
+                    org.json.JSONObject g = el.optJSONObject("giphyElement");
+                    if (g == null) return null;
+                    return essenceMediaView(ctx, g, "🎞 [GIF]");
+                }
+                case 4: {   /* 语音 */
+                    org.json.JSONObject p = el.optJSONObject("pttElement");
+                    if (p == null) return null;
+                    long dur = p.optLong("duration", 0L);
+                    String label = "🎤 [语音] " + (dur > 0 ? (dur / 1000) + "″" : "");
+                    return text(ctx, label, TITLE, 14.0f, 3);
+                }
+                case 3: {   /* 文件 */
+                    org.json.JSONObject f = el.optJSONObject("fileElement");
+                    if (f == null) return null;
+                    String fn = f.optString("fileName", "");
+                    long fs = f.optLong("fileSize", 0L);
+                    String label = "📄 [文件] " + (fn.isEmpty() ? "未命名" : fn)
+                            + (fs > 0 ? "  " + com.tencent.qqlitepro.util.FileDownloader.humanSize(fs) : "");
+                    return text(ctx, label, TITLE, 14.0f, 3);
+                }
+                case 6: {   /* 表情 */
+                    org.json.JSONObject f = el.optJSONObject("faceElement");
+                    if (f == null) return null;
+                    String ft = f.optString("faceText", "");
+                    int idx = f.optInt("faceIndex", 0);
+                    String label = ft.isEmpty() ? "[表情" + idx + "]" : ft;
+                    android.widget.TextView tv = text(ctx, label, TITLE, 18.0f, 3);
+                    return tv;
+                }
+                case 7: {   /* 回复 */
+                    org.json.JSONObject r = el.optJSONObject("replyElement");
+                    if (r == null) return null;
+                    StringBuilder sb = new StringBuilder("↩ 回复: ");
+                    org.json.JSONArray srcElems = r.optJSONArray("sourceMsgTextElems");
+                    if (srcElems != null) {
+                        for (int i = 0; i < srcElems.length() && i < 5; i++) {
+                            org.json.JSONObject se = srcElems.optJSONObject(i);
+                            if (se != null) {
+                                sb.append(se.optString("textElemContent", ""));
+                            }
+                        }
+                    }
+                    if (r.optLong("replayMsgTime", 0L) > 0) {
+                        sb.append("  ").append(essTimeStr(r.optLong("replayMsgTime")));
+                    }
+                    android.widget.TextView tv = text(ctx, sb.toString(), SUB, 12.0f, 3);
+                    return tv;
+                }
+                case 9: {   /* 卡片 */
+                    org.json.JSONObject a = el.optJSONObject("arkElement");
+                    if (a == null) return null;
+                    String data = a.optString("bytesData", "");
+                    String prompt = "";
+                    try {
+                        org.json.JSONObject ark = new org.json.JSONObject(data);
+                        prompt = ark.optString("prompt", "");
+                        /* 尝试取标题 */
+                        org.json.JSONObject meta = ark.optJSONObject("meta");
+                        if (meta != null) {
+                            org.json.JSONObject kv = meta.optJSONObject("view")
+                                    == null ? null : meta.optJSONObject("view");
+                            if (kv == null) {
+                                java.util.Iterator<String> keys = meta.keys();
+                                while (keys.hasNext()) {
+                                    org.json.JSONObject sub = meta.optJSONObject(keys.next());
+                                    if (sub != null && sub.has("prompt")) {
+                                        prompt = sub.optString("prompt", prompt);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    String label = prompt.isEmpty() ? "[卡片]" : "[卡片] " + prompt;
+                    return text(ctx, label, TITLE, 14.0f, 3);
+                }
+                case 12: {  /* 合并转发 */
+                    org.json.JSONObject m = el.optJSONObject("multiForwardMsgElement");
+                    if (m == null) return null;
+                    return text(ctx, "📦 [合并转发消息]", TITLE, 14.0f, 3);
+                }
+                case 16: {  /* Markdown */
+                    org.json.JSONObject m = el.optJSONObject("markdownElement");
+                    if (m == null) return null;
+                    String c = m.optString("content", "");
+                    if (c.isEmpty()) return null;
+                    android.widget.TextView tv = text(ctx, c, TITLE, 13.0f, 3);
+                    tv.setSingleLine(false);
+                    tv.setMaxLines(15);
+                    return tv;
+                }
+                case 8: {   /* 灰条 */
+                    return text(ctx, "— 系统提示 —", HINT, 12.0f, 17);
+                }
+                case 11:    /* 动态表情 / 商城表情（看护版实测） */
+                case 10: {  /* 商城表情 */
+                    org.json.JSONObject f = el.optJSONObject("marketFaceElement");
+                    if (f == null) return null;
+                    return essenceMarketFaceView(ctx, f);
+                }
+                case 19: {  /* 录音 */
+                    org.json.JSONObject r = el.optJSONObject("pttElement");
+                    if (r == null) return null;
+                    long d = r.optLong("duration", 0L);
+                    return text(ctx, "🎙 [录音] " + (d > 0 ? (d / 1000) + "″" : ""),
+                            TITLE, 14.0f, 3);
+                }
+                case 21: {  /* 表情气泡 */
+                    org.json.JSONObject f = el.optJSONObject("faceBubbleElement");
+                    if (f == null) return null;
+                    String t = f.optString("faceText", "");
+                    return text(ctx, t.isEmpty() ? "[表情气泡]" : t, TITLE, 18.0f, 3);
+                }
+                case 22: {  /* 位置 */
+                    org.json.JSONObject l = el.optJSONObject("locationElement");
+                    if (l == null) return null;
+                    String n = l.optString("name", "");
+                    String addr = l.optString("addr", "");
+                    return text(ctx, "📍 " + (n.isEmpty() ? "[位置]" : n)
+                            + (addr.isEmpty() ? "" : "\n" + addr), TITLE, 13.0f, 3);
+                }
+                default:
+                    return null;
+            }
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("精华元素渲染失败 type=" + type + ": " + t);
+            return null;
+        }
+    }
+
+    /**
+     * 按 JSON 字段名识别元素类型（不依赖易变的 elementType 编号）。
+     * 覆盖宿主 MsgElement 的全部已知子对象。
+     */
+    private static android.view.View renderEssenceElementByField(
+            android.content.Context ctx, org.json.JSONObject el) {
+        try {
+            /* 文本 */
+            org.json.JSONObject t = el.optJSONObject("textElement");
+            if (t != null) {
+                String content = t.optString("content", "");
+                if (!content.isEmpty()) {
+                    android.widget.TextView tv = text(ctx, content, TITLE, 14.0f, 3);
+                    tv.setSingleLine(false);
+                    tv.setMaxLines(20);
+                    return tv;
+                }
+            }
+            /* 图片 */
+            org.json.JSONObject p = el.optJSONObject("picElement");
+            if (p != null) {
+                return essenceMediaView(ctx, p, "🖼 [图片]");
+            }
+            /* 视频 */
+            org.json.JSONObject v = el.optJSONObject("videoElement");
+            if (v != null) {
+                return essenceMediaView(ctx, v, "🎬 [视频]");
+            }
+            /* GIF */
+            org.json.JSONObject g = el.optJSONObject("giphyElement");
+            if (g != null) {
+                return essenceMediaView(ctx, g, "🎞 [GIF]");
+            }
+            /* 动态表情 / 商城表情（含 emojiId 本地大图） */
+            org.json.JSONObject mf = el.optJSONObject("marketFaceElement");
+            if (mf != null) {
+                return essenceMarketFaceView(ctx, mf);
+            }
+            /* 普通表情 */
+            org.json.JSONObject fe = el.optJSONObject("faceElement");
+            if (fe != null) {
+                String ft = fe.optString("faceText", "");
+                if (ft.isEmpty()) {
+                    int idx = fe.optInt("faceIndex", 0);
+                    ft = idx > 0 ? "[表情" + idx + "]" : "";
+                }
+                if (!ft.isEmpty()) {
+                    return text(ctx, ft, TITLE, 18.0f, 3);
+                }
+            }
+            /* 表情气泡 */
+            org.json.JSONObject fb = el.optJSONObject("faceBubbleElement");
+            if (fb != null) {
+                String ft = fb.optString("faceText", "");
+                return text(ctx, ft.isEmpty() ? "[表情气泡]" : ft, TITLE, 18.0f, 3);
+            }
+            /* 语音 / 录音 */
+            org.json.JSONObject ptt = el.optJSONObject("pttElement");
+            if (ptt != null) {
+                long dur = ptt.optLong("duration", 0L);
+                return text(ctx, "🎤 [语音] " + (dur > 0 ? (dur / 1000) + "″" : ""),
+                        TITLE, 14.0f, 3);
+            }
+            /* 文件 */
+            org.json.JSONObject f = el.optJSONObject("fileElement");
+            if (f != null) {
+                String fn = f.optString("fileName", "");
+                long fs = f.optLong("fileSize", 0L);
+                return text(ctx, "📄 [文件] " + (fn.isEmpty() ? "未命名" : fn)
+                        + (fs > 0 ? "  " + com.tencent.qqlitepro.util.FileDownloader.humanSize(fs) : ""),
+                        TITLE, 14.0f, 3);
+            }
+            /* 位置 */
+            org.json.JSONObject loc = el.optJSONObject("locationElement");
+            if (loc != null) {
+                String n = loc.optString("name", "");
+                String addr = loc.optString("addr", "");
+                return text(ctx, "📍 " + (n.isEmpty() ? "[位置]" : n)
+                        + (addr.isEmpty() ? "" : "\n" + addr), TITLE, 13.0f, 3);
+            }
+            /* 卡片 */
+            org.json.JSONObject ark = el.optJSONObject("arkElement");
+            if (ark != null) {
+                String prompt = essArkPrompt(ark.optString("bytesData", ""));
+                return text(ctx, prompt.isEmpty() ? "[卡片]" : "[卡片] " + prompt, TITLE, 14.0f, 3);
+            }
+            /* 合并转发 */
+            if (el.optJSONObject("multiForwardMsgElement") != null) {
+                return text(ctx, "📦 [合并转发消息]", TITLE, 14.0f, 3);
+            }
+            /* Markdown */
+            org.json.JSONObject md = el.optJSONObject("markdownElement");
+            if (md != null) {
+                String c = md.optString("content", "");
+                if (!c.isEmpty()) {
+                    android.widget.TextView tv = text(ctx, c, TITLE, 13.0f, 3);
+                    tv.setSingleLine(false);
+                    tv.setMaxLines(15);
+                    return tv;
+                }
+            }
+            /* 回复 */
+            org.json.JSONObject rep = el.optJSONObject("replyElement");
+            if (rep != null) {
+                StringBuilder sb = new StringBuilder("↩ 回复: ");
+                org.json.JSONArray srcElems = rep.optJSONArray("sourceMsgTextElems");
+                if (srcElems != null) {
+                    for (int i = 0; i < srcElems.length() && i < 5; i++) {
+                        org.json.JSONObject se = srcElems.optJSONObject(i);
+                        if (se != null) {
+                            sb.append(se.optString("textElemContent", ""));
+                        }
+                    }
+                }
+                return text(ctx, sb.toString(), SUB, 12.0f, 3);
+            }
+            /* 灰条 */
+            if (el.optJSONObject("grayTipElement") != null) {
+                return text(ctx, "— 系统提示 —", HINT, 12.0f, 17);
+            }
+            /*
+             * 最后的兜底：元素里没有任何已知子对象时，把 JSON 里所有
+             * 字符串字段拼出来，至少让用户知道这是什么，不再只显示「类型N」。
+             */
+            String guess = essFieldGuess(el);
+            if (!guess.isEmpty()) {
+                return text(ctx, guess, TITLE, 14.0f, 3);
+            }
+            return null;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("精华字段识别失败: " + t);
+            return null;
+        }
+    }
+
+    /**
+     * 把服务端返回的 elementTypes（"[11]" / "[1, 2]"）翻成可读标签。
+     * 号码含义随宿主版本变化，这里按看护版实测映射，未知号码保留数字。
+     */
+    private static String essTypeLabels(String raw) {
+        try {
+            String s = raw.trim();
+            if (s.startsWith("[")) s = s.substring(1);
+            if (s.endsWith("]")) s = s.substring(0, s.length() - 1);
+            if (s.trim().isEmpty()) return "";
+            StringBuilder out = new StringBuilder();
+            for (String part : s.split(",")) {
+                String num = part.trim();
+                if (num.isEmpty()) continue;
+                String label;
+                switch (num) {
+                    case "1":  label = "文本"; break;
+                    case "2":  label = "图片"; break;
+                    case "3":  label = "文件"; break;
+                    case "4":  label = "语音"; break;
+                    case "5":  label = "视频"; break;
+                    case "6":  label = "表情"; break;
+                    case "7":  label = "回复"; break;
+                    case "8":  label = "系统提示"; break;
+                    case "9":  label = "卡片"; break;
+                    case "10": label = "商城表情"; break;
+                    case "11": label = "动态表情"; break;
+                    case "12": label = "合并转发"; break;
+                    case "13": label = "GIF"; break;
+                    case "16": label = "Markdown"; break;
+                    case "19": label = "录音"; break;
+                    case "21": label = "表情气泡"; break;
+                    case "22": label = "位置"; break;
+                    default:   label = "元素" + num; break;
+                }
+                if (out.length() > 0) out.append(" / ");
+                out.append(label);
+            }
+            return out.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** 卡片 bytesData 里抠出 prompt / desc */
+    private static String essArkPrompt(String bytesData) {
+        try {
+            if (bytesData == null || bytesData.isEmpty()) {
+                return "";
+            }
+            org.json.JSONObject ark = new org.json.JSONObject(bytesData);
+            String prompt = ark.optString("prompt", "");
+            if (!prompt.isEmpty()) {
+                return prompt;
+            }
+            org.json.JSONObject meta = ark.optJSONObject("meta");
+            if (meta == null) {
+                return "";
+            }
+            java.util.Iterator<String> keys = meta.keys();
+            while (keys.hasNext()) {
+                org.json.JSONObject sub = meta.optJSONObject(keys.next());
+                if (sub == null) continue;
+                String p = sub.optString("prompt", "");
+                if (!p.isEmpty()) return p;
+                String d = sub.optString("desc", "");
+                if (!d.isEmpty()) return d;
+                String ti = sub.optString("title", "");
+                if (!ti.isEmpty()) return ti;
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    /** 未知元素的兜底：从 JSON 里搜出可读文本 */
+    private static String essFieldGuess(org.json.JSONObject el) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            java.util.Iterator<String> keys = el.keys();
+            while (keys.hasNext() && sb.length() < 200) {
+                String k = keys.next();
+                if ("elementId".equals(k) || "elementType".equals(k)
+                        || "serialVersionUID".equals(k) || "extBufForUI".equals(k)) {
+                    continue;
+                }
+                Object v = el.opt(k);
+                if (v instanceof org.json.JSONObject) {
+                    org.json.JSONObject o = (org.json.JSONObject) v;
+                    for (String fk : new String[]{"faceName", "content", "fileName",
+                            "name", "text", "summary", "prompt", "desc", "title"}) {
+                        String s = o.optString(fk, "");
+                        if (!s.isEmpty()) {
+                            sb.append(s).append(' ');
+                            break;
+                        }
+                    }
+                } else if (v instanceof String) {
+                    String s = (String) v;
+                    if (!s.isEmpty() && !s.startsWith("{") && !s.startsWith("[")) {
+                        sb.append(s).append(' ');
+                    }
+                }
+            }
+            return sb.toString().trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * 动态/商城表情渲染：优先加载本地 emoji 大图（staticFacePath /
+     * dynamicFacePath），否则用 faceName 文本。
+     */
+    /**
+     * 动态/商城表情渲染：优先本地 emoji 大图，其次表情包网络图，最后才文本。
+     *
+     * ===== 本轮改造 =====
+     * 旧实现只找 staticFacePath / dynamicFacePath 两个本地路径，
+     * 表情缓存被清理后就只剩一个 "[诶呀]" 文本 ——
+     * 看着像"用 emoji 代替了表情"。
+     *
+     * 现在增加网络兜底：
+     *   1) 本地 staticFacePath（.png）
+     *   2) 本地 dynamicFacePath（目录，取第一张图）
+     *   3) emojiId / emojiPackageId 拼腾讯表情 CDN 地址下载
+     *   4) 全失败才显示 faceName 文本
+     *
+     * 图片可点击全屏查看。
+     */
+    private static android.view.View essenceMarketFaceView(
+            final android.content.Context ctx, org.json.JSONObject f) {
+        try {
+            final String faceName = f.optString("faceName", "");
+
+            /* ① 本地图片 */
+            String[] paths = new String[]{
+                    f.optString("staticFacePath", ""),
+                    f.optString("dynamicFacePath", "")
+            };
+            for (String path : paths) {
+                String real = resolveEmojiLocalFile(path);
+                if (real == null) continue;
+                android.graphics.Bitmap bmp = decodeScaled(real, 480);
+                if (bmp != null) {
+                    return emojiBox(ctx, bmp, real, faceName);
+                }
+            }
+
+            /* ② 网络兜底：腾讯表情 CDN */
+            java.util.ArrayList<String> urls = new java.util.ArrayList<String>();
+            try {
+                String emojiId = f.optString("emojiId", "");
+                long pkgId = f.optLong("emojiPackageId", 0L);
+                String key = f.optString("key", "");
+                if (!emojiId.isEmpty() && pkgId > 0) {
+                    urls.add("https://gxh.vip.qq.com/club/item/parcel/item/"
+                            + Long.toString(pkgId, 16) + "/" + emojiId + "/raw300.gif");
+                    urls.add("https://gxh.vip.qq.com/club/item/parcel/item/"
+                            + Long.toString(pkgId, 16) + "/" + emojiId + "/300.png");
+                }
+                if (!key.isEmpty()) {
+                    urls.add("https://p.qpic.cn/qq_expression/" + key + "/0");
+                }
+            } catch (Throwable ignored) {
+            }
+
+            final android.widget.LinearLayout box = new android.widget.LinearLayout(ctx);
+            box.setOrientation(1);
+            android.widget.TextView ph = text(ctx,
+                    faceName.isEmpty() ? "😀 表情加载中…" : (faceName + "（加载中…）"),
+                    HINT, 15.0f, 3);
+            box.addView(ph);
+
+            if (!urls.isEmpty()) {
+                final java.util.ArrayList<String> fu = urls;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        android.graphics.Bitmap bmp = null;
+                        for (String u : fu) {
+                            bmp = downloadBitmap(u);
+                            if (bmp != null) break;
+                        }
+                        final android.graphics.Bitmap fb = bmp;
+                        box.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    box.removeAllViews();
+                                    if (fb != null) {
+                                        box.addView(emojiBox(ctx, fb, null, faceName));
+                                    } else {
+                                        box.addView(text(ctx,
+                                                faceName.isEmpty() ? "[动态表情]" : faceName,
+                                                TITLE, 16.0f, 3));
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+                    }
+                }, "essence-emoji").start();
+                return box;
+            }
+
+            return text(ctx, faceName.isEmpty() ? "[动态表情]" : faceName, TITLE, 16.0f, 3);
+        } catch (Throwable t) {
+            return text(ctx, "[动态表情]", TITLE, 16.0f, 3);
+        }
+    }
+
+    /** 把 emoji 路径解析成真实可读文件（目录则取其中第一张图） */
+    private static String resolveEmojiLocalFile(String path) {
+        try {
+            if (path == null || path.isEmpty()) return null;
+            java.io.File file = new java.io.File(path);
+            if (file.isFile() && file.length() > 0) {
+                return path;
+            }
+            if (file.isDirectory()) {
+                java.io.File[] kids = file.listFiles();
+                if (kids != null) {
+                    for (java.io.File k : kids) {
+                        String n = k.getName().toLowerCase(java.util.Locale.US);
+                        if (k.isFile() && k.length() > 0
+                                && (n.endsWith(".png") || n.endsWith(".webp")
+                                || n.endsWith(".jpg") || n.endsWith(".gif"))) {
+                            return k.getAbsolutePath();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 表情展示容器（可点击放大） */
+    private static android.view.View emojiBox(final android.content.Context ctx,
+                                              android.graphics.Bitmap bmp,
+                                              final String source,
+                                              String faceName) {
+        android.widget.LinearLayout box = new android.widget.LinearLayout(ctx);
+        box.setOrientation(0);
+        box.setGravity(16);
+
+        android.widget.ImageView iv = new android.widget.ImageView(ctx);
+        iv.setImageBitmap(bmp);
+        iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        iv.setAdjustViewBounds(true);
+        int max = dp(ctx, 96);
+        iv.setMaxWidth(max);
+        iv.setMaxHeight(max);
+        box.addView(iv, new android.widget.LinearLayout.LayoutParams(-2, -2));
+
+        if (faceName != null && !faceName.isEmpty()) {
+            android.widget.TextView tv = text(ctx, faceName, HINT, 12.0f, 3);
+            android.widget.LinearLayout.LayoutParams lp =
+                    new android.widget.LinearLayout.LayoutParams(-2, -2);
+            lp.leftMargin = dp(ctx, 6.0f);
+            box.addView(tv, lp);
+        }
+
+        iv.setClickable(true);
+        iv.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                try {
+                    showEssenceImageFullscreen(ctx, source, bmp);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        return box;
+    }
+
+    /**
+     * 媒体（图片/视频/GIF）缩略图渲染：
+     * 有 sourcePath/thumbPath 落盘文件时加载本地图，否则显示类型占位。
+     */
+    /**
+     * 精华消息的媒体渲染（图片 / 视频 / GIF）。
+     *
+     * ===== 本轮改造 =====
+     * 旧实现只认本地文件（sourcePath / thumbPath），
+     * 而这些路径在本机常常不存在（消息是别人发的、清理过缓存），
+     * 于是永远只显示一个 emoji 占位。
+     *
+     * 新实现分三层：
+     *   1) 本地文件（sourcePath / thumbPath，最快）
+     *   2) 服务端/腾讯 CDN 的图片 URL（异步下载后显示）
+     *   3) 真的拿不到才退回文字占位
+     *
+     * 图片点击可全屏查看；视频会显示封面并标注时长。
+     */
+    private static android.view.View essenceMediaView(
+            android.content.Context ctx,
+            org.json.JSONObject mediaObj, String fallbackLabel) {
+        try {
+            boolean isVideo = fallbackLabel.contains("视频");
+            boolean isGif = fallbackLabel.contains("GIF");
+
+            /* ① 先找本地文件（最快，无需网络） */
+            String local = firstExistingLocalMedia(mediaObj);
+            if (local != null) {
+                android.graphics.Bitmap bmp = decodeScaled(local, 720);
+                if (bmp != null) {
+                    return essenceImageBox(ctx, bmp, local, isVideo, isGif, mediaObj);
+                }
+            }
+
+            /* ② 本地没有：收集可能的网络 URL，异步下载 */
+            java.util.ArrayList<String> urls = collectMediaUrls(mediaObj);
+            android.widget.FrameLayout holder = new android.widget.FrameLayout(ctx);
+            android.widget.LinearLayout.LayoutParams hlp =
+                    new android.widget.LinearLayout.LayoutParams(-1, -2);
+            holder.setLayoutParams(hlp);
+
+            /* 先放占位 */
+            android.widget.TextView ph = text(ctx, fallbackLabel + "（加载中…）",
+                    HINT, 13.0f, 3);
+            holder.addView(ph);
+
+            if (urls.isEmpty()) {
+                /* 连 URL 都没有：纯文字占位 */
+                return text(ctx, fallbackLabel, TITLE, 14.0f, 3);
+            }
+
+            final String firstUrl = urls.get(0);
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    android.graphics.Bitmap bmp = downloadBitmap(firstUrl);
+                    if (bmp == null) {
+                        bmp = tryOtherUrls(urls);
+                    }
+                    final android.graphics.Bitmap fb = bmp;
+                    holder.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                holder.removeAllViews();
+                                if (fb != null) {
+                                    holder.addView(essenceImageBox(ctx, fb, firstUrl,
+                                            isVideo, isGif, mediaObj));
+                                } else {
+                                    holder.addView(text(ctx,
+                                            fallbackLabel + "（加载失败）",
+                                            HINT, 13.0f, 3));
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+                }
+            }, "essence-media").start();
+            return holder;
+        } catch (Throwable t) {
+            return text(ctx, fallbackLabel, TITLE, 14.0f, 3);
+        }
+    }
+
+    /** 在 mediaObj 里找第一个真实存在的本地文件 */
+    private static String firstExistingLocalMedia(org.json.JSONObject o) {
+        try {
+            String sp = o.optString("sourcePath", "");
+            if (sp != null && !sp.isEmpty() && new java.io.File(sp).isFile()) {
+                return sp;
+            }
+            Object thumb = o.opt("thumbPath");
+            if (thumb instanceof java.util.Map) {
+                for (Object v : ((java.util.Map<?, ?>) thumb).values()) {
+                    if (v == null) continue;
+                    String p = String.valueOf(v);
+                    try {
+                        if (p.startsWith("{")) {
+                            p = new org.json.JSONObject(p).optString("path", "");
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (p != null && !p.isEmpty() && new java.io.File(p).isFile()) {
+                        return p;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 收集 mediaObj 里所有可下载的图片 URL */
+    private static java.util.ArrayList<String> collectMediaUrls(org.json.JSONObject o) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>();
+        try {
+            /*
+             * 关键字段说明（逆向 MsgElement 得到）：
+             *   originImageUrl —— 原图下载路径（/download?appid=... 形式，需拼 CDN 前缀）
+             *   thumbUrl       —— 缩略图
+             *   sourcePath / thumbPath —— 本地路径（不可直接当 URL）
+             */
+            for (String k : new String[]{"originImageUrl", "thumbUrl",
+                    "sourceUrl", "url", "downloadUrl", "picUrl"}) {
+                String v = o.optString(k, "");
+                if (v == null || v.isEmpty()) continue;
+                if (v.startsWith("http://") || v.startsWith("https://")) {
+                    out.add(v);
+                } else if (v.startsWith("/download")) {
+                    /* 腾讯 CDN 相对路径 */
+                    out.add("https://gchat.qpic.cn" + v);
+                }
+            }
+            /* 有些版本把 URL 放在数组里 */
+            org.json.JSONArray arr = o.optJSONArray("urls");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    String v = arr.optString(i, "");
+                    if (v.startsWith("http")) out.add(v);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** 依次尝试备选 URL */
+    private static android.graphics.Bitmap tryOtherUrls(java.util.ArrayList<String> urls) {
+        for (int i = 1; i < urls.size(); i++) {
+            android.graphics.Bitmap b = downloadBitmap(urls.get(i));
+            if (b != null) return b;
+        }
+        return null;
+    }
+
+    /** 下载并解码（限制尺寸，避免糊掉内存） */
+    private static android.graphics.Bitmap downloadBitmap(String url) {
+        java.io.InputStream is = null;
+        java.net.HttpURLConnection conn = null;
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                return null;
+            }
+            is = conn.getInputStream();
+            android.graphics.BitmapFactory.Options opt =
+                    new android.graphics.BitmapFactory.Options();
+            opt.inJustDecodeBounds = true;
+            byte[] data = readAllBytes(is, 6 * 1024 * 1024);
+            if (data == null || data.length == 0) {
+                return null;
+            }
+            android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, opt);
+            int scale = 1;
+            int max = Math.max(opt.outWidth, opt.outHeight);
+            while (max / scale > 1080) {
+                scale *= 2;
+            }
+            opt.inJustDecodeBounds = false;
+            opt.inSampleSize = scale;
+            return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, opt);
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            try { if (is != null) is.close(); } catch (Throwable ignored) {}
+            try { if (conn != null) conn.disconnect(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static byte[] readAllBytes(java.io.InputStream is, int max) {
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+                if (bos.size() > max) break;
+            }
+            return bos.toByteArray();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 按最长边限制解码本地图片 */
+    private static android.graphics.Bitmap decodeScaled(String path, int maxSide) {
+        try {
+            android.graphics.BitmapFactory.Options opt =
+                    new android.graphics.BitmapFactory.Options();
+            opt.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(path, opt);
+            int scale = 1;
+            int max = Math.max(opt.outWidth, opt.outHeight);
+            while (max / scale > maxSide) {
+                scale *= 2;
+            }
+            opt.inJustDecodeBounds = false;
+            opt.inSampleSize = scale;
+            return android.graphics.BitmapFactory.decodeFile(path, opt);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 组装一个「可点击查看大图」的图片容器。
+     *
+     * @param fullSource 完整图来源（本地路径或 http URL），点击时用它加载大图
+     */
+    private static android.view.View essenceImageBox(final android.content.Context ctx,
+                                                     android.graphics.Bitmap bmp,
+                                                     final String fullSource,
+                                                     boolean isVideo,
+                                                     boolean isGif,
+                                                     org.json.JSONObject mediaObj) {
+        android.widget.LinearLayout box = new android.widget.LinearLayout(ctx);
+        box.setOrientation(1);
+
+        android.widget.ImageView iv = new android.widget.ImageView(ctx);
+        iv.setImageBitmap(bmp);
+        iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        iv.setAdjustViewBounds(true);
+        int maxH = dp(ctx, 150);
+        iv.setMaxHeight(maxH);
+        /* 圆角，视觉上和宿主一致 */
+        try {
+            android.graphics.drawable.GradientDrawable bg =
+                    new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xFF1A1C1F);
+            bg.setCornerRadius(dp(ctx, 6.0f));
+            iv.setBackground(bg);
+            iv.setClipToOutline(true);
+        } catch (Throwable ignored) {
+        }
+        box.addView(iv, new android.widget.LinearLayout.LayoutParams(-1, -2));
+
+        /* 视频/GIF 角标 */
+        if (isVideo || isGif) {
+            android.widget.TextView tag = text(ctx,
+                    isVideo ? ("▶ 视频" + videoDurationLabel(mediaObj))
+                            : "GIF",
+                    -1, 11.0f, 3);
+            tag.setPadding(dp(ctx, 5.0f), dp(ctx, 1.0f), dp(ctx, 5.0f), dp(ctx, 1.0f));
+            android.graphics.drawable.GradientDrawable tbg =
+                    new android.graphics.drawable.GradientDrawable();
+            tbg.setColor(0xB3000000);
+            tbg.setCornerRadius(dp(ctx, 4.0f));
+            tag.setBackground(tbg);
+            box.addView(tag, withTop(ctx, -22.0f));
+        }
+
+        /* 点击查看大图 */
+        iv.setClickable(true);
+        iv.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                try {
+                    showEssenceImageFullscreen(ctx, fullSource, bmp);
+                } catch (Throwable t) {
+                    toast(ctx, "打开失败：" + t);
+                }
+            }
+        });
+        return box;
+    }
+
+    /** 视频时长文案 */
+    private static String videoDurationLabel(org.json.JSONObject o) {
+        try {
+            long d = o.optLong("duration", 0L);
+            if (d <= 0) d = o.optLong("videoTime", 0L);
+            if (d <= 0) {
+                Object td = o.opt("thumbPath");
+                /* 有些版本把时长放在 fileSize 之外的字段，拿不到就不显示 */
+            }
+            if (d > 0) {
+                long sec = d > 1000 ? d / 1000 : d;
+                return "  " + (sec / 60) + ":" + String.format("%02d", sec % 60);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    /**
+     * 全屏查看大图（图片 / 视频封面 / GIF）。
+     * 支持双指缩放与拖动。
+     */
+    private static void showEssenceImageFullscreen(final android.content.Context ctx,
+                                                   final String source,
+                                                   android.graphics.Bitmap preview) {
+        final android.app.Dialog d = new android.app.Dialog(ctx);
+        d.requestWindowFeature(1);
+        d.setCanceledOnTouchOutside(true);
+
+        android.widget.FrameLayout root = new android.widget.FrameLayout(ctx);
+        root.setBackgroundColor(0xFF000000);
+
+        final android.widget.ImageView iv = new android.widget.ImageView(ctx);
+        iv.setScaleType(android.widget.ImageView.ScaleType.MATRIX);
+        iv.setImageBitmap(preview);
+        root.addView(iv, new android.widget.FrameLayout.LayoutParams(-1, -1));
+
+        /* 双指缩放 + 拖动 */
+        final android.graphics.Matrix mtx = new android.graphics.Matrix();
+        iv.setImageMatrix(mtx);
+        final float[] last = new float[2];
+        final float[] startDist = new float[]{0f};
+        final float[] startScale = new float[]{1f};
+        iv.setOnTouchListener(new android.view.View.OnTouchListener() {
+            private float dsq(float x1, float y1, float x2, float y2) {
+                float dx = x1 - x2, dy = y1 - y2;
+                return (float) Math.sqrt(dx * dx + dy * dy);
+            }
+
+            @Override
+            public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
+                try {
+                    int act = e.getActionMasked();
+                    if (act == android.view.MotionEvent.ACTION_DOWN) {
+                        last[0] = e.getX();
+                        last[1] = e.getY();
+                    } else if (act == android.view.MotionEvent.ACTION_POINTER_DOWN
+                            && e.getPointerCount() == 2) {
+                        startDist[0] = dsq(e.getX(0), e.getY(0), e.getX(1), e.getY(1));
+                    } else if (act == android.view.MotionEvent.ACTION_MOVE) {
+                        if (e.getPointerCount() == 2 && startDist[0] > 10f) {
+                            float cd = dsq(e.getX(0), e.getY(0), e.getX(1), e.getY(1));
+                            float f = cd / startDist[0];
+                            startDist[0] = cd;
+                            startScale[0] *= f;
+                            if (startScale[0] < 0.6f) startScale[0] = 0.6f;
+                            if (startScale[0] > 8f) startScale[0] = 8f;
+                            mtx.postScale(f, f, e.getX(0), e.getY(0));
+                            iv.setImageMatrix(mtx);
+                        } else {
+                            float dx = e.getX() - last[0];
+                            float dy = e.getY() - last[1];
+                            last[0] = e.getX();
+                            last[1] = e.getY();
+                            mtx.postTranslate(dx, dy);
+                            iv.setImageMatrix(mtx);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                return true;
+            }
+        });
+
+        /* 若预览是缩略图，后台加载大图替换 */
+        if (source != null && !source.isEmpty()) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final android.graphics.Bitmap big;
+                    if (source.startsWith("http")) {
+                        big = downloadBitmap(source);
+                    } else {
+                        big = android.graphics.BitmapFactory.decodeFile(source);
+                    }
+                    if (big == null) return;
+                    iv.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                iv.setImageBitmap(big);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+                }
+            }, "essence-big").start();
+        }
+
+        /* 关闭按钮 */
+        android.widget.TextView close = new android.widget.TextView(ctx);
+        close.setText("×");
+        close.setTextSize(22f);
+        close.setTextColor(-1);
+        close.setGravity(17);
+        close.setPadding(dp(ctx, 12.0f), 0, dp(ctx, 12.0f), 0);
+        android.widget.FrameLayout.LayoutParams clp =
+                new android.widget.FrameLayout.LayoutParams(dp(ctx, 44.0f), dp(ctx, 44.0f));
+        clp.gravity = 0x35;   /* TOP|END */
+        close.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                try { d.dismiss(); } catch (Throwable ignored) {}
+            }
+        });
+        root.addView(close, clp);
+
+        d.setContentView(root);
+        if (d.getWindow() != null) {
+            android.view.WindowManager.LayoutParams a = d.getWindow().getAttributes();
+            a.width = -1;
+            a.height = -1;
+            d.getWindow().setAttributes(a);
+            d.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0xFF000000));
+        }
+        d.show();
+    }
+
+    private static String essTimeStr(long ts) {
+        try {
+            if (ts <= 0) {
+                return "";
+            }
+            long ms = ts < 100000000000L ? ts * 1000L : ts;
+            return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                    .format(new java.util.Date(ms));
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+
     public static void openGroupMsgStats(final android.content.Context context, final long groupUin, final String groupName) {
         try {
             android.app.Dialog dialog = new android.app.Dialog(context);
@@ -197,7 +1558,7 @@ public final class SettingsInjector {
             // 天数输入
             android.widget.EditText etDays = edit(context,
                     String.valueOf(com.tencent.qqlitepro.util.Config.groupStatDays(context)),
-                    "统计天数（1-30，默认 7）", 1);
+                    "统计天数（1-7，默认 7）", 1);
             sStatDays = etDays;
             android.widget.LinearLayout daysCard = filledCard(context);
             daysCard.addView(text(context, "统计范围（天）", TITLE, 14.0f, 8388611), rootLp());
@@ -215,8 +1576,30 @@ public final class SettingsInjector {
 
             final java.util.List<String[]> fRankData = new java.util.ArrayList<String[]>();
             final int[] fTotal = new int[]{0};
+            /* 统计区间（用于复制模板里的「时间段」） */
+            final long[] fStatsStart = new long[]{0L};
+            final long[] fStatsEnd = new long[]{0L};
             final int[] fDaysArr = new int[]{7};
             final android.content.Context fCtx = context;
+
+            /*
+             * 「停止统计」按钮：消息量大时随时可中断，已统计部分仍然有效。
+             * 默认隐藏，统计开始后显示；结束后自动隐藏。
+             */
+            final android.widget.TextView stopBtn = (android.widget.TextView)
+                    saveButton(context, "停止统计", new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                com.tencent.qqlitepro.http.QqKernel.stopGroupMsgStats();
+                                resultView.setText("正在停止…（已扫描部分将保留）");
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+            stopBtn.setVisibility(android.view.View.GONE);
+            root.addView(stopBtn, withTop(context, 8.0f));
+
             // 统计按钮
             android.view.View statBtn = saveButton(context, "开始统计", new Runnable() {
                 @Override
@@ -230,6 +1613,11 @@ public final class SettingsInjector {
                         com.tencent.qqlitepro.util.Config.setGroupStatDays(fCtx, fDays);
                         /* 需求：每次点击开始统计后，先清除已显示的结果 */
                         rankBox.removeAllViews();
+                        /* 重置 ETA 状态，避免沿用上一次统计的速率 */
+                        sEtaRate = 0.0;
+                        sEtaLastFetched = -1;
+                        sEtaLastAt = 0L;
+                        stopBtn.setVisibility(android.view.View.VISIBLE);
                         resultView.setText("已加载:0 条\n预计完成时间: 正在计算…");
 
                         resultView.setText("已加载:0 条\n命中:0 条\n预计完成: 计算中…");
@@ -246,8 +1634,12 @@ public final class SettingsInjector {
                             @Override
                             public void run() {
                                 try {
-                                    if (!com.tencent.qqlitepro.http.QqKernel.sStatsRunning) {
-                                        return;
+                                    boolean running =
+                                            com.tencent.qqlitepro.http.QqKernel.sStatsRunning
+                                            && !com.tencent.qqlitepro.http.QqKernel
+                                                    .sStatsStopRequested;
+                                    if (!running) {
+                                        return;   /* 结束/已请求停止 → 停止 ticker */
                                     }
                                     int f = com.tencent.qqlitepro.http.QqKernel.sStatsFetched;
                                     int h = com.tencent.qqlitepro.http.QqKernel.sStatsHits;
@@ -283,15 +1675,33 @@ public final class SettingsInjector {
                                 new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
                                     @Override
                                     public void run() {
+                                        try {
+                                            stopBtn.setVisibility(android.view.View.GONE);
+                                        } catch (Throwable ignored) {}
                                         if (st.error != null && !st.error.isEmpty()) {
                                             resultView.setText("统计失败：" + st.error);
                                             return;
                                         }
                                         StringBuilder sb = new StringBuilder();
+                                        if (st.stopped) {
+                                            sb.append("（已手动停止，以下为已扫描部分）\n");
+                                        }
                                         sb.append("近 ").append(st.days).append(" 天消息总数：").append(st.total);
                                         sb.append("\n扫描 ").append(st.fetched).append(" 条");
                                         sb.append(" · 覆盖 ").append(st.msgTypeCount).append(" 种消息类型");
                                         sb.append(" · 耗时 ").append(st.costMs / 1000.0).append(" 秒");
+                                        /*
+                                         * 时间段：起点(推算) - 终点(点击统计那一刻)。
+                                         * 截图与复制都复用这段文本，所以两边会一致。
+                                         */
+                                        if (st.startMs > 0L && st.endMs > 0L) {
+                                            sb.append("\n时间段：")
+                                                    .append(com.tencent.qqlitepro.http.QqKernel
+                                                            .formatStatsTime(st.startMs))
+                                                    .append(" - ")
+                                                    .append(com.tencent.qqlitepro.http.QqKernel
+                                                            .formatStatsTime(st.endMs));
+                                        }
                                         resultView.setText(sb.toString());
                                         /* 排行榜：头像 + 昵称(QQ号) + 条数 */
                                         rankBox.removeAllViews();
@@ -308,6 +1718,8 @@ public final class SettingsInjector {
                                         fRankData.clear();
                                         fRankData.addAll(st.rank);
                                         fTotal[0] = (int) st.total;
+                                        fStatsStart[0] = st.startMs;
+                                        fStatsEnd[0] = st.endMs;
                                         fDaysArr[0] = st.days;
                                     }
                                 });
@@ -335,6 +1747,24 @@ public final class SettingsInjector {
                         sb.append("本群(").append(groupUin).append(")近")
                                 .append(fDaysArr[0]).append("天发言统计:\n");
                         sb.append("总数量:").append(fTotal[0]).append("\n");
+                        /*
+                         * 时间段：开始时间(推算) - 当前时间
+                         * 格式「yyyy MM dd HH mm ss」，与用户指定模板一致。
+                         */
+                        long sMs = fStatsStart[0];
+                        long eMs = fStatsEnd[0];
+                        if (sMs <= 0L || eMs <= 0L) {
+                            /* 兜底：结果里没带区间时按同样规则现算 */
+                            long[] r = com.tencent.qqlitepro.http.QqKernel
+                                    .statsTimeRange(fDaysArr[0]);
+                            sMs = r[0];
+                            eMs = r[1];
+                        }
+                        sb.append("时间段:")
+                                .append(com.tencent.qqlitepro.http.QqKernel.formatStatsTime(sMs))
+                                .append("-")
+                                .append(com.tencent.qqlitepro.http.QqKernel.formatStatsTime(eMs))
+                                .append("\n");
                         sb.append("发言排行榜:\n");
                         int n = Math.min(20, fRankData.size());
                         for (int i = 0; i < n; i++) {
@@ -647,29 +2077,94 @@ public final class SettingsInjector {
 
     /** 排行榜单行：头像(qlogo) + "i. 昵称(QQ号)" + "N 条" */
     /** 按"已用时间 / 已加载条数"推算完成时间点（HH:mm:ss） */
+    /*
+     * 剩余时间预估。
+     *
+     * 旧实现按「已覆盖的时间跨度」线性外推：
+     *   remain = (elapsed / doneSpan) * (totalSpan - doneSpan)
+     * 但群消息密度极不均匀（晚上/活动期密集，凌晨稀疏），
+     * 用时间跨度外推会严重失真 —— 前期看着还剩几十秒，后面越跑越久。
+     *
+     * 现在改为「按消息条数 + 滑动平均」：
+     *   1) 用最近几次采样的速率（条/秒）而不是全程均值，跟上速度变化
+     *   2) 剩余条数优先用内核给的总量估算；拿不到再用时间跨度折算
+     *   3) 对结果做上下限裁剪，避免出现"剩 9999 秒"这种离谱值
+     */
+    private static volatile double sEtaRate = 0.0;        /* 平滑后的 条/秒 */
+    private static volatile int sEtaLastFetched = -1;
+    private static volatile long sEtaLastAt = 0L;
+
     private static String computeEta(int fetched, long elapsedMs) {
         try {
             if (fetched <= 0 || elapsedMs <= 0) {
                 return "正在计算…";
             }
-            long newest = com.tencent.qqlitepro.http.QqKernel.sStatsNewestMs;
-            long oldest = com.tencent.qqlitepro.http.QqKernel.sStatsOldestMs;
-            long cutoff = com.tencent.qqlitepro.http.QqKernel.sStatsCutoffMs;
-            if (newest <= 0 || oldest <= 0 || cutoff <= 0 || newest <= cutoff) {
+            long now = System.currentTimeMillis();
+
+            /* 1) 更新瞬时速率（指数滑动平均，alpha=0.3） */
+            int lastFetched = sEtaLastFetched;
+            long lastAt = sEtaLastAt;
+            if (lastFetched >= 0 && lastAt > 0 && now > lastAt
+                    && fetched > lastFetched) {
+                double inst = (fetched - lastFetched) * 1000.0 / (now - lastAt);
+                if (inst > 0) {
+                    sEtaRate = sEtaRate <= 0 ? inst : (sEtaRate * 0.7 + inst * 0.3);
+                }
+            }
+            sEtaLastFetched = fetched;
+            sEtaLastAt = now;
+
+            /* 速率还没算出来 → 用全程均值兜底 */
+            double rate = sEtaRate;
+            if (rate <= 0) {
+                rate = fetched * 1000.0 / elapsedMs;
+            }
+            if (rate <= 0) {
                 return "正在计算…";
             }
-            long totalSpan = newest - cutoff;          /* 需要覆盖的总时间跨度 */
-            long doneSpan = newest - oldest;           /* 已覆盖的跨度 */
-            if (doneSpan <= 0) {
+
+            /* 2) 估算剩余条数 */
+            int estimated = com.tencent.qqlitepro.http.QqKernel.sStatsEstimated;
+            long remainCount = -1;
+            if (estimated > fetched) {
+                /* 内核/启发式给出的总量可用 */
+                remainCount = estimated - fetched;
+            } else {
+                /* 回退：按时间跨度折算剩余条数 */
+                long newest = com.tencent.qqlitepro.http.QqKernel.sStatsNewestMs;
+                long oldest = com.tencent.qqlitepro.http.QqKernel.sStatsOldestMs;
+                long cutoff = com.tencent.qqlitepro.http.QqKernel.sStatsCutoffMs;
+                if (newest > 0 && oldest > 0 && cutoff > 0 && newest > cutoff
+                        && newest > oldest) {
+                    double doneRatio = (newest - oldest) / (double) (newest - cutoff);
+                    if (doneRatio > 0.02) {
+                        double totalEst = fetched / Math.min(1.0, doneRatio);
+                        remainCount = (long) Math.max(0, totalEst - fetched);
+                    }
+                }
+            }
+            if (remainCount < 0) {
                 return "正在计算…";
             }
-            double msPerSpan = elapsedMs / (double) doneSpan;
-            long remain = (long) (msPerSpan * Math.max(0L, totalSpan - doneSpan));
-            if (remain < 1000L) {
+            if (remainCount <= 5) {
                 return "即将完成";
             }
-            /* 需求：显示秒数 */
-            return (remain / 1000L) + " 秒";
+
+            /* 3) 换算秒数 + 合理性裁剪 */
+            long remainMs = (long) (remainCount * 1000.0 / rate);
+            /* 速率波动大时限制下限，避免"0 秒" */
+            if (remainMs < 800L) {
+                remainMs = 800L;
+            }
+            long sec = remainMs / 1000L;
+            if (sec <= 3) {
+                return "即将完成";
+            }
+            /* 上限：30 分钟（超过说明速率估歪了，别吓用户） */
+            if (sec > 1800L) {
+                return "较长时间（已加载 " + fetched + " 条）";
+            }
+            return sec + " 秒";
         } catch (Throwable ignored) {
             return "正在计算…";
         }
@@ -819,7 +2314,7 @@ public final class SettingsInjector {
             card.addView(st, rootLp());
 
             android.widget.TextView tip = text(context,
-                    passed ? "若功能异常，可点右侧刷新重新检测"
+                    passed ? "若功能异常或已退群，可点「立即检测」重新校验（会忽略本地缓存）"
                            : "加入官方群后点「立即检测」，无需重启宿主即可注入",
                     HINT, 12.0f, 3);
             tip.setLineSpacing(dp(context, 3), 1.0f);
@@ -1849,15 +3344,42 @@ public final class SettingsInjector {
     }
 
     /* JADX INFO: Access modifiers changed from: private */
+    /**
+     * 「长按复制」对话框是否已打开。
+     *
+     * 防无限弹窗：
+     *   按钮/文本 A 长按 → 弹复制框 D；
+     *   若 D 里的文本也带 LongClick 监听，长按它就又弹一个 D'，
+     *   再长按再弹 …… 可以无限套娃。
+     *   这里用一个全局开关，只要有一个复制框在显示，
+     *   其它长按请求一律忽略。
+     */
+    private static volatile boolean sCopyDialogShowing = false;
+
     public static void attachLongPressCopy(android.widget.TextView textView) {
         if (textView == null || !sLongPressCopyBound.add(textView)) {
             return;
         }
         try {
+            /*
+             * 复制框内部的文本控件绝不装 LongClick：
+             * 否则在框里长按又会弹出一个新复制框 → 无限套娃。
+             */
+            if (textView instanceof com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView) {
+                return;
+            }
             linkifyWithBrowser(textView);
+            /*
+             * 已经有长按监听的控件不要覆盖（可能是宿主自己的业务逻辑）。
+             * 注意：hasOnLongClickListeners 在部分 ROM 上是隐藏 API，
+             * 反射失败时按"没有"处理，继续装我们自己的。
+             */
             try {
-                java.lang.Object objInvoke = android.view.View.class.getMethod("hasOnLongClickListeners", new java.lang.Class[0]).invoke(textView, new java.lang.Object[0]);
-                if ((objInvoke instanceof java.lang.Boolean) && ((java.lang.Boolean) objInvoke).booleanValue()) {
+                java.lang.Object objInvoke = android.view.View.class
+                        .getMethod("hasOnLongClickListeners", new java.lang.Class[0])
+                        .invoke(textView, new java.lang.Object[0]);
+                if ((objInvoke instanceof java.lang.Boolean)
+                        && ((java.lang.Boolean) objInvoke).booleanValue()) {
                     return;
                 }
             } catch (java.lang.Throwable unused) {
@@ -1869,17 +3391,55 @@ public final class SettingsInjector {
     }
 
     static /* synthetic */ boolean lambda$attachLongPressCopy$14(android.view.View view) {
+        /*
+         * ① 已有复制框在显示：直接吞掉本次长按，不再弹新的。
+         *    这是"无限打开"的直接修复。
+         */
+        if (sCopyDialogShowing) {
+            return true;
+        }
+        /* ② 长按源在复制框内部：同样吞掉，不让它再套一层 */
+        if (view instanceof com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView
+                || isInsideCopyDialog(view)) {
+            return true;
+        }
         try {
             java.lang.CharSequence text = ((android.widget.TextView) view).getText();
             java.lang.String string = text == null ? "" : text.toString();
             if (string.trim().isEmpty()) {
                 return false;
             }
-            showTextCopyDialog(view.getContext(), string);
-            return true;
+            return showTextCopyDialog(view.getContext(), string);
         } catch (java.lang.Throwable unused) {
             return false;
         }
+    }
+
+    /**
+     * 长按前做一次"是否来自复制框内部"的判定。
+     *
+     * 复制框里的 TextView 是 SelectableTextView，
+     * 它不装 LongClick 监听，但万一被别处 attach 过（例如 buildNoticeDetail
+     * 里批量 attach），这里再兜一层。
+     */
+    private static boolean isInsideCopyDialog(android.view.View v) {
+        try {
+            android.view.View cur = v;
+            int depth = 0;
+            while (cur != null && depth++ < 12) {
+                android.view.ViewParent p = cur.getParent();
+                if (!(p instanceof android.view.View)) {
+                    return false;
+                }
+                android.view.View pv = (android.view.View) p;
+                if (pv instanceof com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView) {
+                    return true;
+                }
+                cur = pv;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     /* JADX INFO: Access modifiers changed from: private */
@@ -2259,47 +3819,219 @@ public final class SettingsInjector {
         }
     }
 
-    private static final class LinkClickMovementMethod extends android.text.method.LinkMovementMethod {
+    /**
+     * 不吞触摸事件的可滚动 MovementMethod。
+     *
+     * ===== 为什么需要这个类 =====
+     * 模块自建的日志/文本展示区原来用 ScrollingMovementMethod，
+     * 它会**消费** MOVE 事件来做自身滚动，
+     * 结果 TextView 收不到完整手势：
+     *   - 长按选词失效
+     *   - 选区两端的光标拖不动（用户反馈的"无法拖动光标"）
+     *   - 双击选词也不稳
+     *
+     * 正确做法：只处理「换行/滚动」这类按键语义，
+     * 触摸事件一律返回 false 交还给 TextView，
+     * 这样文字选择、光标拖动就恢复成系统原生行为。
+     */
+    private static final class SelectableScrollMovementMethod
+            extends android.text.method.BaseMovementMethod {
+        private static SelectableScrollMovementMethod sInstance;
+
+        static SelectableScrollMovementMethod get() {
+            if (sInstance == null) {
+                sInstance = new SelectableScrollMovementMethod();
+            }
+            return sInstance;
+        }
+
+        @Override
+        public boolean onTouchEvent(android.widget.TextView widget,
+                                    android.text.Spannable buffer,
+                                    android.view.MotionEvent event) {
+            /* 关键：不消费触摸，全部交回 TextView，选择/光标拖动才正常 */
+            return false;
+        }
+
+        @Override
+        public boolean canSelectArbitrarily() {
+            return true;
+        }
+    }
+
+    /**
+     * 让一个 TextView 既可滚动/可选词，又能拖动光标。
+     * 统一入口，避免各处再手写 setMovementMethod。
+     */
+    /**
+     * 让一个 TextView「可滚动 + 可选中」。
+     *
+     * ===== 重要：不要覆盖 movementMethod =====
+     *   setTextIsSelectable(true) 内部会把 movementMethod 设成
+     *   ArrowKeyMovementMethod —— 系统选择手柄（左右两个光标）完全依赖它。
+     *   如果之后又 setMovementMethod(SelectableScrollMovementMethod)，
+     *   手柄就再也不出现了（用户反馈的"光标未显示"）。
+     *
+     *   所以这里只在「文本不可选」的纯日志场景下才替换 movement：
+     *   日志不需要选词手柄，用不消费触摸的实现避免吞手势即可。
+     */
+    private static void makeSelectable(android.widget.TextView tv) {
+        makeSelectable(tv, true);
+    }
+
+    /**
+     * @param needHandles true = 需要系统选择手柄（正文/预览等）
+     *                    false = 纯日志展示，不需要手柄，可安全替换 movement
+     */
+    private static void makeSelectable(android.widget.TextView tv, boolean needHandles) {
+        if (tv == null) {
+            return;
+        }
+        try {
+            tv.setHorizontallyScrolling(false);
+            /*
+             * 先记下当前的 movementMethod：
+             * 如果上层已经挂了 LinkClickMovementMethod（链接可点），
+             * setTextIsSelectable(true) 会把它覆盖成 ArrowKeyMovementMethod，
+             * 导致链接点不了。
+             * 现在保存 → setTextIsSelectable → 再装回去（它是 ArrowKey 子类，手柄照样有）。
+             */
+            android.text.method.MovementMethod keep = tv.getMovementMethod();
+            boolean keepCustom = keep instanceof LinkClickMovementMethod;
+
+            if (needHandles) {
+                tv.setTextIsSelectable(true);
+                tv.setLongClickable(true);
+                tv.setFocusable(true);
+                tv.setFocusableInTouchMode(true);
+                if (keepCustom) {
+                    /* 复原自定义（ArrowKey 子类），手柄与链接点击都保留 */
+                    tv.setMovementMethod(keep);
+                }
+            } else {
+                tv.setTextIsSelectable(true);
+                tv.setLongClickable(true);
+                tv.setMovementMethod(SelectableScrollMovementMethod.get());
+            }
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("makeSelectable 失败: " + t);
+        }
+    }
+
+    /**
+     * 「可点击链接 + 可选中文字」两用的 MovementMethod。
+     *
+     * ===== 为什么不能继承 LinkMovementMethod =====
+     * LinkMovementMethod.onTouchEvent 在 ACTION_DOWN 时会自己接管手势
+     * （记录按下位置、必要时消费事件），
+     * 一旦 TextView 上挂了它，系统就拿不到完整的手势序列，
+     * 结果是：
+     *   - 长按选中文字后，选区两端的**光标拖不动**
+     *   - 双击选词也不稳定
+     * 这正是"模块自建的文字复制界面无法拖动光标"的根因。
+     *
+     * ===== 现在的做法 =====
+     * 继承 BaseMovementMethod（不碰触摸），自己只在「抬起且位移很小」时
+     * 判断是否点在链接上：
+     *   - 命中链接 → 执行 onClick 并返回 true
+     *   - 其余所有情况 → 返回 false，完全交还 TextView
+     * 这样链接可点、文字可选、光标可拖，三者互不干扰。
+     */
+    /**
+     * 「可点击链接 + 可选中文字（带系统选择手柄）」两用的 MovementMethod。
+     *
+     * ===== 为什么必须继承 ArrowKeyMovementMethod =====
+     *
+     * 之前这里继承的是 BaseMovementMethod，虽然「不消费触摸」看起来没问题，
+     * 但系统选择手柄（左右两个水滴形光标）的**出现、绘制、拖拽**
+     * 全部依赖 ArrowKeyMovementMethod 的实现：
+     *   - onTouchEvent 里对 ACTION_DOWN/MOVE/UP 做 Selection 的 setSelection
+     *   - 维护光标位置、触发 handle 更新
+     * 换成 BaseMovementMethod 后 TextView 只当它是"普通 method"，
+     * 根本不会进入"可拖拽选择"状态 —— 表现为长按变蓝但没有手柄。
+     *
+     * 所以现在改为 extends ArrowKeyMovementMethod：
+     *   - 父类照常处理所有触摸（手柄出现、拖拽、选词全正常）
+     *   - 我们只在 "抬手且位移很小" 时，额外判断是否点在链接上，
+     *     命中就执行 onClick 并返回 true（阻止父类的光标落点行为）
+     *
+     * 这样链接可点、文字可选、手柄可拖，三者共存。
+     */
+    private static final class LinkClickMovementMethod
+            extends android.text.method.ArrowKeyMovementMethod {
         private long downAt;
         private float downX;
         private float downY;
+        /** 长按选词期间不要响应链接点击 */
+        private boolean longPressed;
 
-
-
-        private LinkClickMovementMethod() {
+        LinkClickMovementMethod() {
         }
 
-        @Override // android.text.method.LinkMovementMethod, android.text.method.ScrollingMovementMethod, android.text.method.BaseMovementMethod, android.text.method.MovementMethod
-        public boolean onTouchEvent(android.widget.TextView textView, android.text.Spannable spannable, android.view.MotionEvent motionEvent) {
+        @Override
+        public boolean onTouchEvent(android.widget.TextView textView,
+                                    android.text.Spannable spannable,
+                                    android.view.MotionEvent motionEvent) {
             try {
                 int actionMasked = motionEvent.getActionMasked();
-                if (actionMasked == 0) {
+                if (actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                     this.downX = motionEvent.getX();
                     this.downY = motionEvent.getY();
                     this.downAt = android.os.SystemClock.uptimeMillis();
-                    return false;
-                }
-                if (actionMasked != 1 || android.os.SystemClock.uptimeMillis() - this.downAt > android.view.ViewConfiguration.getLongPressTimeout()) {
-                    return false;
-                }
-                float scaledTouchSlop = android.view.ViewConfiguration.get(textView.getContext()).getScaledTouchSlop();
-                if (java.lang.Math.abs(motionEvent.getX() - this.downX) <= scaledTouchSlop && java.lang.Math.abs(motionEvent.getY() - this.downY) <= scaledTouchSlop) {
-                    int x = (((int) motionEvent.getX()) - textView.getTotalPaddingLeft()) + textView.getScrollX();
-                    int y = (((int) motionEvent.getY()) - textView.getTotalPaddingTop()) + textView.getScrollY();
-                    android.text.Layout layout = textView.getLayout();
-                    if (layout != null && y >= 0 && y <= layout.getHeight()) {
-                        float f = x;
-                        android.text.style.ClickableSpan[] clickableSpanArr = (android.text.style.ClickableSpan[]) spannable.getSpans(layout.getOffsetForHorizontal(layout.getLineForVertical(y), f), layout.getOffsetForHorizontal(layout.getLineForVertical(y), f), android.text.style.ClickableSpan.class);
-                        if (clickableSpanArr.length > 0) {
-                            clickableSpanArr[0].onClick(textView);
-                            return true;
+                    this.longPressed = false;
+                } else if (actionMasked == android.view.MotionEvent.ACTION_MOVE) {
+                    /* 位移超过 touchSlop 视为拖动（选词/拖手柄），不点链接 */
+                    try {
+                        float slop = android.view.ViewConfiguration
+                                .get(textView.getContext()).getScaledTouchSlop();
+                        if (java.lang.Math.abs(motionEvent.getX() - this.downX) > slop
+                                || java.lang.Math.abs(motionEvent.getY() - this.downY) > slop) {
+                            this.longPressed = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                } else if (actionMasked == android.view.MotionEvent.ACTION_UP) {
+                    boolean quick = !this.longPressed
+                            && android.os.SystemClock.uptimeMillis() - this.downAt
+                            < android.view.ViewConfiguration.getLongPressTimeout();
+                    if (quick) {
+                        try {
+                            float slop = android.view.ViewConfiguration
+                                    .get(textView.getContext()).getScaledTouchSlop();
+                            if (java.lang.Math.abs(motionEvent.getX() - this.downX) <= slop
+                                    && java.lang.Math.abs(motionEvent.getY() - this.downY) <= slop) {
+                                int x = (((int) motionEvent.getX())
+                                        - textView.getTotalPaddingLeft()) + textView.getScrollX();
+                                int y = (((int) motionEvent.getY())
+                                        - textView.getTotalPaddingTop()) + textView.getScrollY();
+                                android.text.Layout layout = textView.getLayout();
+                                if (layout != null && y >= 0 && y <= layout.getHeight()) {
+                                    int line = layout.getLineForVertical(y);
+                                    int off = layout.getOffsetForHorizontal(line, x);
+                                    android.text.style.ClickableSpan[] spans = spannable.getSpans(
+                                            off, off, android.text.style.ClickableSpan.class);
+                                    if (spans.length > 0) {
+                                        spans[0].onClick(textView);
+                                        return true;
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
                         }
                     }
                 }
-                return false;
-            } catch (java.lang.Throwable unused) {
+            } catch (Throwable ignored) {
             }
-        return false;
+            /*
+             * 其余情况全部交给父类 ArrowKeyMovementMethod ——
+             * 系统选择手柄的出现与拖拽全靠它。
+             * 这是「光标能显示」的关键。
+             */
+            try {
+                return super.onTouchEvent(textView, spannable, motionEvent);
+            } catch (Throwable t) {
+                return false;
+            }
         }
     }
 
@@ -2333,287 +4065,380 @@ public final class SettingsInjector {
         context.startActivity(intentCreateChooser);
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    static final class SelectableTextView extends android.widget.TextView {
-        private int anchor;
-        private final int barW;
-        private float downX;
-        private float downY;
-        private int dragMode;
-        private final java.lang.String fullText;
-        private final android.os.Handler handler;
-        private final int knobR;
+    /**
+     * 可选中文本控件（长按复制界面专用）。
+     *
+     * ===== 为什么重写 =====
+     * 旧实现是**完全自绘**的选择控件（自己画选区、自己画两个圆头光标、
+     * 自己在 onTouchEvent 里做 hit-test 和拖动）。
+     * 其中有一个致命 bug 直接导致"光标拖不动"：
+     *
+     *     private void setRange(int i, int i2) {
+     *         ...
+     *         if (iMax2 >= iMax) {
+     *             iMax2 = iMax;   // 两个变量被赋成同一个值
+     *             iMax  = iMax2;  // 区间塌缩成长度 0
+     *         }
+     *         ...
+     *     }
+     *
+     * 拖动右侧光标时 i2 > i 必然成立 → 进入该分支 → 选区长度归零，
+     * 表现为「拖右光标没反应 / 选区一闪就没了」。
+     * 另外 hitCursor() 的 Y 判定用了 (lineBottom - knobR)，
+     * 用户按在圆头上时永远命中不了，也加剧了"拖不动"。
+     *
+     * ===== 现在的做法 =====
+     * 直接使用系统原生选择能力：
+     *   setTextIsSelectable(true)
+     * 系统自带的手柄（光标圆点）由 TextView 自己绘制与拖拽，
+     * 支持长按选词、拖两端、双击选词、放大镜、无障碍，
+     * 比自绘实现稳得多，也不受 ROM 差异影响。
+     *
+     * 对外仍保留原来的 API（selStart / selEnd / selectAll / Listener），
+     * 内部改为读写 TextView 自己的 selection，调用方无需改动。
+     */
+    static final class SelectableTextView extends android.widget.EditText {
         private com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView.Listener listener;
-        private final java.lang.Runnable longPress;
-        private final android.graphics.Paint paint;
-        private int selEnd;
-        private int selStart;
-        private boolean touching;
+        private final java.lang.String fullText;
 
         interface Listener {
             void onSelectionChanged(int i, int i2);
         }
 
+        SelectableTextView(android.content.Context context, java.lang.String str) {
+            super(context);
+            String text = str == null ? "" : str;
+            this.fullText = text;
+            setText(text, android.widget.TextView.BufferType.SPANNABLE);
+            /*
+             * ===== 改用 EditText 的原因（终极方案）=====
+             *
+             * TextView + setTextIsSelectable(true) 在部分定制 ROM（尤其手表）
+             * 上不会创建 Editor 实例，于是**选择手柄根本不会被绘制** ——
+             * 无论怎么调 movementMethod / clipChildren / padding 都没用，
+             * 因为手柄的创建代码压根没跑。
+             *
+             * EditText 天生持有 Editor（可编辑控件的核心），
+             * 手柄的创建、绘制、拖拽由 Editor 全权负责，一定能出现。
+             *
+             * 做法：EditText 但设为"只读不可编辑"：
+             *   setKeyListener(null)   → 不会弹出输入法、无法修改文字
+             *   仍然可以长按选词、拖手柄、复制
+             */
+            /*
+             * ===== 关键：不能用 setKeyListener(null) =====
+             *
+             * 上一版做法是 setKeyListener(null) + setInputType(TYPE_NULL) 做"只读"，
+             * 但那会把 EditText 退化成普通 TextView：
+             *   - Editor 的 InputMethodState 被清空
+             *   - SelectionModifiers（左右两个水滴形选择手柄）不再创建
+             *   - 结果就是"能选中变蓝，但没有任何手柄"
+             *
+             * 正确做法：**保持可编辑性**（这样 Editor/手柄都正常），
+             * 再用 InputFilter 把所有输入替换成空串 → 用户无法真的改内容，
+             * 但仍然可以长按选词、拖手柄、复制。
+             */
+            try {
+                setFilters(new android.text.InputFilter[]{
+                        new android.text.InputFilter() {
+                            @Override
+                            public CharSequence filter(CharSequence source, int start, int end,
+                                                       android.text.Spanned dest, int dstart, int dend) {
+                                /* 拒绝一切外部输入（含输入法、粘贴） */
+                                return "";
+                            }
+                        }
+                });
+            } catch (Throwable ignored) {
+            }
+            /*
+             * 不调用 setKeyListener(null)，保留 Editor 完整能力。
+             * 但为了不让软键盘弹出来（手表上会顶掉界面），
+             * 把输入类型设为"无建议、无自动补全"的类型。
+             */
+            try {
+                setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            } catch (Throwable ignored) {
+            }
+            /*
+             * EditText 默认带下划线/背景框，这里全部去掉，
+             * 让它看起来和普通 TextView 一致。
+             */
+            try {
+                setBackground(null);
+                setShadowLayer(0f, 0f, 0f, 0);
+            } catch (Throwable ignored) {
+            }
+            /*
+             * 关键：不要让 EditText 自动滚动到光标位置，
+             * 否则点一下文字整段会跳。
+             */
+            try {
+                setScroller(null);
+            } catch (Throwable ignored) {
+            }
+
+            /*
+             * ===== 修复「光标不显示」=====
+             *
+             * 关键点：setTextIsSelectable(true) 内部会做的事：
+             *   - setFocusableInTouchMode(true)
+             *   - setLongClickable(true)
+             *   - **setMovementMethod(ArrowKeyMovementMethod.getInstance())**
+             * 而系统选择手柄（左右两个水滴形光标）完全依赖
+             * ArrowKeyMovementMethod 提供的 onTouchEvent 处理。
+             *
+             * 之前的错误：先 setTextIsSelectable(true)，
+             * 紧接着又 setMovementMethod(SelectableScrollMovementMethod.get())，
+             * 把我们自己那个「不消费触摸」的 method 塞进去 ——
+             * 结果系统手柄的手势逻辑整个失效，光标再也不出现。
+             *
+             * 现在：**不再覆盖 movementMethod**，完全交给系统。
+             * 那个「不消费触摸」的 method 只用于纯日志展示（不需要选择手柄）。
+             */
+            /*
+             * EditText 天然可选中，**不要再调 setTextIsSelectable**：
+             * 在 EditText 上调它会把 movementMethod 换成 ArrowKeyMovementMethod，
+             * 并可能干扰 Editor 自己维护的 selection 状态与手柄。
+             * 只要保持可编辑 + 有 KeyListener，手柄就会随长按出现。
+             */
+            setLongClickable(true);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+            setClickable(true);
+            setHorizontallyScrolling(false);
+            /* 多行、可换行，长文本才有正确的行布局供手柄定位 */
+            setSingleLine(false);
+            setMaxLines(Integer.MAX_VALUE);
+            /*
+             * 文字与边界留出余量：系统手柄会画在行底部/两侧，
+             * padding 太小会被父容器裁掉，看起来"光标不见了"。
+             */
+            int pad = com.tencent.qqlitepro.hook.SettingsInjector.dp(context, 2.0f);
+            setPadding(pad, pad, pad, pad);
+            setIncludeFontPadding(true);
+        }
+
+        @Override
+        protected void onSelectionChanged(int selStart, int selEnd) {
+            super.onSelectionChanged(selStart, selEnd);
+            try {
+                Listener l = this.listener;
+                if (l != null) {
+                    l.onSelectionChanged(selStart, selEnd);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        /**
+         * ===== 修复「长按又打开自建界面 / 可无限打开」=====
+         *
+         * 不设置任何 OnLongClickListener。
+         *
+         * 原因：attachLongPressCopy 会给 TextView 装一个 LongClick 监听，
+         * 长按就弹 showTextCopyDialog。
+         * 如果这个对话框里的 TextView 也带着同样的监听，
+         * 在对话框里长按 → 又弹一个新对话框 → 再长按 → 再弹……
+         * 无限套娃。
+         *
+         * 这里的职责只是「选中 + 复制」，长按应当由系统接管做选词，
+         * 绝不弹窗口。
+         */
+        /**
+         * ===== 长按选词：保证出现「两个」手柄 =====
+         *
+         * 为什么只有一个手柄：
+         *   EditText 长按时系统默认只是把光标放到按下的位置，
+         *   此时 selection 的 start == end（插入点，collapsed）——
+         *   这种状态下 Android 只画一个插入点手柄，不会有两个选区手柄。
+         *
+         *   只有 selection 有**实际长度**（start != end）时，
+         *   Editor 才会创建左右两个水滴形 SelectionModifiers。
+         *
+         * 所以这里主动接管长按：
+         *   1) 先算出按下位置对应的字符 offset
+         *   2) 尝试选中一整个「词」（中英文都覆盖）
+         *   3) 兜底选中整行
+         *   保证 start != end，两个手柄随即出现。
+         */
+        @Override
+        public boolean performLongClick() {
+            try {
+                if (selectWordAtLastTouch()) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+            return super.performLongClick();
+        }
+
+        /** 最近一次按下的坐标（供 performLongClick 定位选词） */
+        private float lastTouchX = -1f;
+        private float lastTouchY = -1f;
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent event) {
+            try {
+                if (event != null && event.getActionMasked()
+                        == android.view.MotionEvent.ACTION_DOWN) {
+                    this.lastTouchX = event.getX();
+                    this.lastTouchY = event.getY();
+                }
+            } catch (Throwable ignored) {
+            }
+            return super.onTouchEvent(event);
+        }
+
+        /**
+         * 按最后触摸位置选中一个词（或整行）。
+         *
+         * @return true 表示已成功建立非空选区
+         */
+        private boolean selectWordAtLastTouch() {
+            try {
+                android.text.Layout layout = getLayout();
+                if (layout == null) {
+                    return false;
+                }
+                float x = this.lastTouchX;
+                float y = this.lastTouchY;
+                if (x < 0f || y < 0f) {
+                    return false;
+                }
+                int ix = (int) (x - getTotalPaddingLeft() + getScrollX());
+                int iy = (int) (y - getTotalPaddingTop() + getScrollY());
+                if (iy < 0 || iy > layout.getHeight()) {
+                    return false;
+                }
+                int line = layout.getLineForVertical(iy);
+                int lineStart = layout.getLineStart(line);
+                int lineEnd = layout.getLineEnd(line);
+                CharSequence text = getText();
+                if (text == null || lineEnd <= lineStart) {
+                    return false;
+                }
+                int off = layout.getOffsetForHorizontal(line, ix);
+                off = Math.max(lineStart, Math.min(off, lineEnd));
+
+                /* 在行内找词的边界（以空白/标点分段，兼容中英文） */
+                int ws = off;
+                int we = off;
+                while (ws > lineStart && !isWordBreak(text.charAt(ws - 1))) {
+                    ws--;
+                }
+                while (we < lineEnd && !isWordBreak(text.charAt(we))) {
+                    we++;
+                }
+                if (we <= ws) {
+                    /* 兜底：整行 */
+                    ws = lineStart;
+                    we = lineEnd;
+                    /* 去掉行尾换行 */
+                    while (we > ws && (text.charAt(we - 1) == '\n'
+                            || text.charAt(we - 1) == '\r')) {
+                        we--;
+                    }
+                }
+                if (we <= ws) {
+                    return false;
+                }
+                setSelection(ws, we);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        /** 词的分隔符判定 */
+        private static boolean isWordBreak(char c) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                return true;
+            }
+            /* 常见中英文标点都当分隔符，选词更符合直觉 */
+            return "，。！？；：、（）【】《》“”‘’…—,.!?;:()[]<>\"'".indexOf(c) >= 0;
+        }
+
         int selEnd() {
-            return this.selEnd;
+            try {
+                return getSelectionEnd();
+            } catch (Throwable ignored) {
+                return -1;
+            }
         }
 
         int selStart() {
-            return this.selStart;
+            try {
+                return getSelectionStart();
+            } catch (Throwable ignored) {
+                return -1;
+            }
         }
 
         void setSelectionListener(com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView.Listener listener) {
             this.listener = listener;
         }
 
-        /* JADX INFO: renamed from: com.tencent.qqlitepro.hook.SettingsInjector$SelectableTextView$1, reason: invalid class name */
-        class AnonymousClass1 implements java.lang.Runnable {
-            AnonymousClass1() {
-            }
-
-            @Override // java.lang.Runnable
-            public void run() {
-                if (com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView.this.touching) {
-                    com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView selectableTextView = com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView.this;
-                    selectableTextView.beginSelectionAt(selectableTextView.downX, com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView.this.downY);
+        /**
+         * 全选：交给系统，手柄会出现在首尾两端。
+         * 注意方法名不能叫 selectAll（EditText 已有同名的无参 public 方法）。
+         */
+        void selectAllText() {
+            try {
+                /*
+                 * 注意：TextView.setSelection(int,int) 是 protected，
+                 * 这里用 super 调不到（同名重载仍受访问限制），
+                 * 改用公开的 setSelection(int) + 系统选中语义：
+                 * 通过 setText 重置后设置 selection 起点，
+                 * 再调用 Selection.selectAll（android.text.Selection 是公开 API）。
+                 */
+                android.text.Selection.selectAll(getEditableText());
+                Listener l = this.listener;
+                if (l != null) {
+                    l.onSelectionChanged(selStart(), selEnd());
                 }
-            }
-        }
-
-        SelectableTextView(android.content.Context context, java.lang.String str) {
-            super(context);
-            android.graphics.Paint paint = new android.graphics.Paint(1);
-            this.paint = paint;
-            this.handler = new android.os.Handler(android.os.Looper.getMainLooper());
-            this.longPress = new com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView.AnonymousClass1();
-            this.selStart = -1;
-            this.selEnd = -1;
-            this.anchor = -1;
-            str = str == null ? "" : str;
-            this.fullText = str;
-            this.barW = java.lang.Math.max(3, com.tencent.qqlitepro.hook.SettingsInjector.dp(context, 2.5f));
-            this.knobR = java.lang.Math.max(7, com.tencent.qqlitepro.hook.SettingsInjector.dp(context, 5.0f));
-            paint.setColor(-12616705);
-            setText(str);
-            setClickable(true);
-            setLongClickable(true);
-            setFocusable(false);
-            setFocusableInTouchMode(false);
-        }
-
-        /* JADX INFO: Access modifiers changed from: package-private */
-        public void selectAll() {
-            setRange(0, this.fullText.length());
-        }
-
-        private void setRange(int i, int i2) {
-            int length = this.fullText.length();
-            int iMax = java.lang.Math.max(0, java.lang.Math.min(i, length));
-            int iMax2 = java.lang.Math.max(0, java.lang.Math.min(i2, length));
-            if (iMax2 >= iMax) {
-                iMax2 = iMax;
-                iMax = iMax2;
-            }
-            while (iMax > iMax2) {
-                int i3 = iMax - 1;
-                if (this.fullText.charAt(i3) != '\n' && this.fullText.charAt(i3) != '\r') {
-                    break;
-                } else {
-                    iMax--;
-                }
-            }
-            this.selStart = iMax2;
-            this.selEnd = iMax;
-            redraw();
-            com.tencent.qqlitepro.hook.SettingsInjector.SelectableTextView.Listener listener = this.listener;
-            if (listener != null) {
-                listener.onSelectionChanged(this.selStart, this.selEnd);
-            }
-        }
-
-        private void redraw() {
-            int i;
-            android.text.SpannableString spannableString = new android.text.SpannableString(this.fullText);
-            int i2 = this.selStart;
-            if (i2 >= 0 && (i = this.selEnd) > i2 && i <= spannableString.length()) {
-                spannableString.setSpan(new android.text.style.BackgroundColorSpan(1430223871), this.selStart, this.selEnd, 33);
-            }
-            setText(spannableString, android.widget.TextView.BufferType.SPANNABLE);
-            invalidate();
-        }
-
-        private int offsetAt(float f, float f2) {
-            android.text.Layout layout = getLayout();
-            if (layout == null) {
-                return -1;
-            }
-            float totalPaddingLeft = (f - getTotalPaddingLeft()) + getScrollX();
-            int lineCount = 0;
-            int lineForVertical = layout.getLineForVertical(java.lang.Math.max(0, (int) ((f2 - getTotalPaddingTop()) + getScrollY())));
-            if (lineForVertical >= 0) {
-                lineCount = lineForVertical >= layout.getLineCount() ? layout.getLineCount() - 1 : lineForVertical;
-            }
-            float lineLeft = layout.getLineLeft(lineCount);
-            float lineRight = layout.getLineRight(lineCount);
-            if (totalPaddingLeft < lineLeft) {
-                totalPaddingLeft = lineLeft;
-            } else if (totalPaddingLeft > lineRight) {
-                totalPaddingLeft = lineRight;
-            }
-            int offsetForHorizontal = layout.getOffsetForHorizontal(lineCount, totalPaddingLeft);
-            if (offsetForHorizontal < 0) {
-                return -1;
-            }
-            return java.lang.Math.min(offsetForHorizontal, this.fullText.length());
-        }
-
-        private int[] lineRangeAt(float f) {
-            android.text.Layout layout = getLayout();
-            if (layout == null) {
-                return new int[]{-1, -1};
-            }
-            int lineForVertical = layout.getLineForVertical(java.lang.Math.max(0, (int) ((f - getTotalPaddingTop()) + getScrollY())));
-            return (lineForVertical < 0 || lineForVertical >= layout.getLineCount()) ? new int[]{-1, -1} : new int[]{layout.getLineStart(lineForVertical), java.lang.Math.min(layout.getLineEnd(lineForVertical), this.fullText.length())};
-        }
-
-        private float[] cursorPos(int i) {
-            android.text.Layout layout = getLayout();
-            if (layout == null || i < 0) {
-                return null;
-            }
-            int iMax = java.lang.Math.max(0, java.lang.Math.min(i, this.fullText.length()));
-            int lineForOffset = layout.getLineForOffset(iMax);
-            return new float[]{(getTotalPaddingLeft() + layout.getPrimaryHorizontal(iMax)) - getScrollX(), (getTotalPaddingTop() + layout.getLineTop(lineForOffset)) - getScrollY(), (getTotalPaddingTop() + layout.getLineBottom(lineForOffset)) - getScrollY()};
-        }
-
-        @Override // android.widget.TextView, android.view.View
-        protected void onDraw(android.graphics.Canvas canvas) {
-            super.onDraw(canvas);
-            int i = this.selStart;
-            if (i < 0 || this.selEnd < 0) {
-                return;
-            }
-            drawCursor(canvas, cursorPos(i));
-            drawCursor(canvas, cursorPos(this.selEnd));
-        }
-
-        private void drawCursor(android.graphics.Canvas canvas, float[] fArr) {
-            if (fArr == null) {
-                return;
-            }
-            float f = fArr[0];
-            float f2 = fArr[2] - this.knobR;
-            int i = this.barW;
-            canvas.drawRect(f - (i / 2.0f), fArr[1], f + (i / 2.0f), f2, this.paint);
-            canvas.drawCircle(f, f2, this.knobR, this.paint);
-        }
-
-        @Override // android.widget.TextView, android.view.View
-        public boolean onTouchEvent(android.view.MotionEvent motionEvent) {
-            int actionMasked = motionEvent.getActionMasked();
-            if (actionMasked == 0) {
-                this.downX = motionEvent.getX();
-                float y = motionEvent.getY();
-                this.downY = y;
-                this.touching = true;
-                int iHitCursor = hitCursor(this.downX, y);
-                if (iHitCursor != 0) {
-                    this.dragMode = iHitCursor;
-                    com.tencent.qqlitepro.hook.SettingsInjector.allowParentIntercept(this, false);
-                    return true;
-                }
-                this.dragMode = 0;
-                this.handler.postDelayed(this.longPress, 400L);
-                return true;
-            }
-            if (actionMasked != 2) {
-                if (actionMasked == 1 || actionMasked == 3) {
-                    this.handler.removeCallbacks(this.longPress);
-                    this.touching = false;
-                    if (this.dragMode != 0) {
-                        this.dragMode = 0;
-                        com.tencent.qqlitepro.hook.SettingsInjector.allowParentIntercept(this, true);
-                    }
-                    return true;
-                }
-                return super.onTouchEvent(motionEvent);
-            }
-            if (this.dragMode == 0) {
-                float x = motionEvent.getX() - this.downX;
-                float y2 = motionEvent.getY() - this.downY;
-                float f = (x * x) + (y2 * y2);
-                int i = this.knobR;
-                if (f > i * i * 4) {
-                    this.handler.removeCallbacks(this.longPress);
-                }
-                return true;
-            }
-            int iOffsetAt = offsetAt(motionEvent.getX(), motionEvent.getY());
-            if (iOffsetAt >= 0) {
-                int i2 = this.dragMode;
-                if (i2 == 2) {
-                    setRange(iOffsetAt, this.selEnd);
-                } else if (i2 == 3) {
-                    setRange(this.selStart, iOffsetAt);
-                } else {
-                    int i3 = this.anchor;
-                    if (i3 >= 0) {
-                        setRange(java.lang.Math.min(i3, iOffsetAt), java.lang.Math.max(this.anchor, iOffsetAt));
-                    }
-                }
-            }
-            return true;
-        }
-
-        private int hitCursor(float f, float f2) {
-            int i = this.selStart;
-            if (i >= 0 && this.selEnd >= 0) {
-                float f3 = this.knobR * 2.2f;
-                float[] fArrCursorPos = cursorPos(i);
-                if (fArrCursorPos != null && java.lang.Math.abs(f - fArrCursorPos[0]) <= f3 && java.lang.Math.abs(f2 - (fArrCursorPos[2] - this.knobR)) <= f3) {
-                    return 2;
-                }
-                float[] fArrCursorPos2 = cursorPos(this.selEnd);
-                if (fArrCursorPos2 != null && java.lang.Math.abs(f - fArrCursorPos2[0]) <= f3 && java.lang.Math.abs(f2 - (fArrCursorPos2[2] - this.knobR)) <= f3) {
-                    return 3;
-                }
-            }
-            return 0;
-        }
-
-        /* JADX INFO: Access modifiers changed from: private */
-        public void beginSelectionAt(float f, float f2) {
-            int i;
-            int iOffsetAt = offsetAt(f, f2);
-            if (iOffsetAt < 0) {
-                return;
-            }
-            this.anchor = iOffsetAt;
-            int[] iArrLineRangeAt = lineRangeAt(f2);
-            this.dragMode = 1;
-            com.tencent.qqlitepro.hook.SettingsInjector.allowParentIntercept(this, false);
-            int i2 = iArrLineRangeAt[0];
-            if (i2 < 0 || (i = iArrLineRangeAt[1]) <= i2) {
-                setRange(iOffsetAt, iOffsetAt + 1);
-            } else {
-                setRange(i2, i);
+            } catch (Throwable ignored) {
             }
         }
     }
 
-    private static void showTextCopyDialog(android.content.Context context, java.lang.String str) {
+
+    private static boolean showTextCopyDialog(android.content.Context context, java.lang.String str) {
         if (context == null) {
-            return;
+            return false;
         }
+        if (sCopyDialogShowing) {
+            return false;
+        }
+        sCopyDialogShowing = true;
         try {
             android.app.Dialog dialog = new android.app.Dialog(context);
             dialog.requestWindowFeature(1);
             android.widget.ScrollView scrollView = new android.widget.ScrollView(context);
             scrollView.setFillViewport(false);
+            /*
+             * ===== 修复「选择手柄看不到」=====
+             *
+             * 系统选择手柄（左右两个水滴形光标）是画在 TextView 内容区域
+             * 之外/边缘的（行底部往下凸出一截）。
+             * 默认 ViewGroup 会 clipChildren=true，
+             * 手柄凸出的部分会被父容器直接裁掉 —— 看起来就是"没有光标"。
+             *
+             * 这里把裁剪全部关掉，并给上下留出足够空间让手柄能露出来。
+             */
+            scrollView.setClipToPadding(false);
+            scrollView.setClipChildren(false);
+            int knobRoom = dp(context, 14.0f);
+            scrollView.setPadding(0, knobRoom, 0, knobRoom);
             android.widget.LinearLayout linearLayout = new android.widget.LinearLayout(context);
             linearLayout.setOrientation(1);
             linearLayout.setBackgroundColor(-15657960);
-            linearLayout.setPadding(dp(context, 14.0f), dp(context, 12.0f), dp(context, 14.0f), dp(context, 12.0f));
+            linearLayout.setPadding(dp(context, 14.0f), dp(context, 12.0f),
+                    dp(context, 14.0f), dp(context, 12.0f));
+            linearLayout.setClipChildren(false);
+            linearLayout.setClipToPadding(false);
             scrollView.addView(linearLayout, new android.widget.FrameLayout.LayoutParams(-1, -2));
             dialog.setContentView(scrollView);
             android.view.Window window = dialog.getWindow();
@@ -2630,7 +4455,11 @@ public final class SettingsInjector {
             selectableTextView.setTextColor(-1644309);
             selectableTextView.setTextSize(13.0f);
             selectableTextView.setLineSpacing(dp(context, 4.0f), 1.0f);
-            selectableTextView.setPadding(0, 0, 0, 0);
+            /*
+             * 不再把 padding 清零：系统选择手柄画在文字行底部，
+             * padding=0 时会被裁掉，看起来"光标不显示"。
+             * 构造器里已经给了 2dp 的内边距，这里保持。
+             */
             selectableTextView.setBackground(null);
             android.widget.TextView textViewText = text(context, "长按正文选中文字，拖动两端光标可调整选区", HINT, 11.0f, 8388611);
             selectableTextView.setSelectionListener(new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda54(textViewText));
@@ -2645,9 +4474,24 @@ public final class SettingsInjector {
             linearLayout.addView(saveButton(context, "复制全文", new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda58(context, str, dialog)));
             linearLayout.addView(gap(context, 8.0f));
             linearLayout.addView(saveButton(context, "关闭", new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda205(dialog)));
+
+            /*
+             * 关键：无论用哪种方式关闭（按钮 / 返回键 / 点外部），
+             * 都要复位 sCopyDialogShowing，否则之后再也弹不出来。
+             */
+            dialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                @Override
+                public void onDismiss(android.content.DialogInterface d) {
+                    sCopyDialogShowing = false;
+                }
+            });
+
             dialog.show();
+            return true;
         } catch (java.lang.Throwable th) {
+            sCopyDialogShowing = false;
             com.tencent.qqlitepro.util.Log.w("长按复制面板弹出失败: " + th);
+            return false;
         }
     }
 
@@ -2965,10 +4809,16 @@ public final class SettingsInjector {
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "QQ 动态", "定时点赞 / 评论动态 / 黑名单 / 日志", 15));
         addDivider(viewGroup);
+        /* 需求：消息气泡放在「QQ 动态」与「关于模块」之间 */
+        viewGroup.addView(navRow(context, "消息气泡", "气泡商店 / 已下载 / 恢复默认", 79));
+        addDivider(viewGroup);
         viewGroup.addView(navRow(context, "关于模块", "版本 / 作者 / 官方群聊", 4));
         addDivider(viewGroup);
         /* 需求：反馈入口放在「关于模块」与「官方公告」之间 */
         viewGroup.addView(navRow(context, "问题反馈", "提交问题 / 附带崩溃日志", 77));
+        addDivider(viewGroup);
+        /* 需求：内测申请放在「问题反馈」之下、「官方公告」之上 */
+        viewGroup.addView(navRow(context, "申请内测", "查看内测版本 / 申请或取消资格", PAGE_BETA));
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "官方公告", "查看最新公告 / 版本更新", 11));
     }
@@ -3049,6 +4899,12 @@ public final class SettingsInjector {
 
             case 77:
                 com.tencent.qqlitepro.ui.FeedbackPage.show(context);
+                break;
+            case PAGE_BETA:
+                com.tencent.qqlitepro.ui.BetaPage.show(context);
+                break;
+            case PAGE_BUBBLE:
+                com.tencent.qqlitepro.bubble.BubbleStorePage.show(context);
                 break;
             case 4:
             case 14:
@@ -3387,7 +5243,10 @@ public final class SettingsInjector {
         viewGroup.addView(textViewText, rootLp());
         addDivider(viewGroup);
         viewGroup.addView(section(context, "群公告"));
-        viewGroup.addView(switchRow(context, "去除群公告加载数量限制", "开启后可查看本群全部公告，关闭仅显示最新一条", com.tencent.qqlitepro.util.Config.bulletinAllEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda81(context)));
+        viewGroup.addView(switchRow(context, "去除群公告加载数量限制",
+                "全量拉取群公告（hook fetch/flatten/downloadImage）。若点击公告闪退，是宿主 xi2.6 自身字节码问题，回退宿主版本即可",
+                com.tencent.qqlitepro.util.Config.bulletinAllEnabled(context),
+                new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda81(context)));
         addDivider(viewGroup);
         viewGroup.addView(section(context, "翻译接口"));
         viewGroup.addView(switchRow(context, "翻译接口替换", "开启后用自定义网关翻译，关闭沿用 QQMax 内置", com.tencent.qqlitepro.util.Config.translateEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda82(context)));
@@ -3403,7 +5262,7 @@ public final class SettingsInjector {
         addDivider(viewGroup);
         viewGroup.addView(section(context, "自定义后缀"));
         android.widget.CompoundButton[] compoundButtonArr = new android.widget.CompoundButton[1];
-        viewGroup.addView(switchRowState(context, "自定义后缀", "开启后自身发送的文本消息末尾自动追加自定义后缀", com.tencent.qqlitepro.util.Config.catgirlEnabled(context), compoundButtonArr));
+        viewGroup.addView(switchRowState(context, "自定义后缀", "开启后，在指定会话发送的文本消息末尾自动追加后缀（仅支持一个后缀）", com.tencent.qqlitepro.util.Config.catgirlEnabled(context), compoundButtonArr));
         makeGroupGap(viewGroup);
         android.widget.LinearLayout linearLayout = new android.widget.LinearLayout(context);
         linearLayout.setOrientation(1);
@@ -3414,7 +5273,7 @@ public final class SettingsInjector {
         linearLayout.setBackground(gradientDrawable);
         linearLayout.setPadding(dp(context, 12.0f), dp(context, 14.0f), dp(context, 12.0f), dp(context, 14.0f));
         linearLayout.setLayoutParams(rootLp());
-        linearLayout.addView(text(context, "后缀内容（留空则默认“喵~”）", TITLE, 15.0f, 8388611), rootLp());
+        linearLayout.addView(text(context, "后缀内容（仅一个，留空则默认“喵~”）", TITLE, 15.0f, 8388611), rootLp());
         final android.widget.EditText editTextEdit = edit(context,
                 com.tencent.qqlitepro.util.Config.catgirlSuffixRaw(context), "后缀内容，默认“喵~”", 1);
         editTextEdit.setSingleLine(true);
@@ -3428,7 +5287,7 @@ public final class SettingsInjector {
         lblLp.topMargin = dp(context, 10.0f);
         linearLayout.addView(tvPeerLabel, lblLp);
 
-        android.widget.TextView btnPeer = text(context, "选择生效会话（白名单）", TITLE, 13.0f, 17);
+        android.widget.TextView btnPeer = text(context, "选择生效会话（白名单，空=全部会话）", TITLE, 13.0f, 17);
         btnPeer.setPadding(dp(context, 12.0f), dp(context, 10.0f), dp(context, 12.0f), dp(context, 10.0f));
         btnPeer.setOnClickListener(new android.view.View.OnClickListener() {
             @Override
@@ -3481,13 +5340,13 @@ public final class SettingsInjector {
     private static java.lang.String suffixPeerLabelText(android.content.Context context) {
         java.lang.String peers = com.tencent.qqlitepro.util.Config.catgirlPeers(context);
         if (peers == null || peers.trim().isEmpty()) {
-            return "生效范围：全部会话";
+            return "生效范围：全部会话（未设置白名单）";
         }
         int n = 0;
         for (String one : peers.split("\u001F")) {
             if (one != null && !one.trim().isEmpty()) n++;
         }
-        return "生效范围：" + n + " 个会话（白名单）";
+        return "生效范围：" + n + " 个会话（白名单内才加后缀）";
     }
 
     /** 把当前选中的会话拼成白名单串（uid|chatType|昵称，用 \u001F 分隔） */
@@ -3561,6 +5420,81 @@ public final class SettingsInjector {
         }
         viewGroup.removeAllViews();
         buildFang(context, viewGroup);
+    }
+
+    /**
+     * 「请求方法」选择行（GET / POST 二选一）。
+     *
+     * 之所以不复用 pickerModeRow：那个方法的点击回调里写死了
+     * nativePicker 的业务逻辑（切换后重建 buildFang），不能通用。
+     *
+     * @param isPost   当前是否选中 POST
+     * @param onSelect 回调：true=POST，false=GET
+     */
+    private static android.view.View methodRow(android.content.Context context,
+                                               boolean isPost,
+                                               final MethodConsumer onSelect) {
+        android.widget.LinearLayout row = new android.widget.LinearLayout(context);
+        row.setOrientation(0);
+        row.setGravity(16);
+        row.setPadding(dp(context, 20.0f), dp(context, 10.0f), dp(context, 20.0f), dp(context, 10.0f));
+        row.setLayoutParams(rootLp());
+
+        android.widget.TextView title = text(context, "请求方法", TITLE, 15.0f, 8388611);
+        title.setLayoutParams(new android.widget.LinearLayout.LayoutParams(0, -2, 1.0f));
+        row.addView(title);
+
+        /* 两个胶囊：POST / GET */
+        row.addView(methodChip(context, "POST", isPost, !isPost, onSelect));
+        android.view.View gapV = new android.view.View(context);
+        gapV.setLayoutParams(new android.widget.LinearLayout.LayoutParams(dp(context, 6.0f), 1));
+        row.addView(gapV);
+        row.addView(methodChip(context, "GET", isPost, !isPost, onSelect));
+        return row;
+    }
+
+    private static android.view.View methodChip(final android.content.Context context,
+                                                final java.lang.String label,
+                                                boolean selected,
+                                                final boolean isPostRow,
+                                                final MethodConsumer onSelect) {
+        android.widget.TextView tv = new android.widget.TextView(context);
+        tv.setText(label);
+        tv.setTextSize(12.0f);
+        tv.setGravity(17);
+        tv.setSingleLine(true);
+        tv.setMinHeight(dp(context, 30));
+        tv.setPadding(dp(context, 12.0f), dp(context, 4.0f), dp(context, 12.0f), dp(context, 4.0f));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(selected ? BTN_FILL : SURFACE_CONTAINER);
+        bg.setCornerRadius(dp(context, 8.0f));
+        if (!selected) {
+            bg.setStroke(dp(context, 1.0f), -13743516);
+        }
+        tv.setBackground(bg);
+        tv.setTextColor(selected ? -1 : SUB);
+        tv.setClickable(true);
+        final boolean wantPost = "POST".equals(label);
+        if (selected == wantPost) {
+            /* 已是当前值，点了也不做事 */
+        }
+        tv.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                try {
+                    onSelect.accept(wantPost);
+                    toast(context, wantPost ? "已设为 POST" : "已设为 GET");
+                } catch (Throwable t) {
+                    com.tencent.qqlitepro.util.Log.w("切换请求方法失败: " + t);
+                }
+            }
+        });
+        return tv;
+    }
+
+    /** 请求方法选择回调 */
+    interface MethodConsumer {
+        void accept(boolean isPost);
     }
 
     private static android.view.View statusRow(android.content.Context context, java.lang.String str, boolean z) {
@@ -3922,6 +5856,16 @@ public final class SettingsInjector {
         linearLayout2.addView(textViewText3, rootLp());
         android.widget.EditText editTextEdit4 = edit(context, com.tencent.qqlitepro.util.Config.keywordAiPersona(context), "可留空；未配置时默认以原始关键词消息请求发送响应", 1);
         linearLayout2.addView(editTextEdit4, inputLp());
+        /* 请求方法（GET / POST）：部分自建/第三方网关只接受 GET */
+        linearLayout2.addView(methodRow(context,
+                !"GET".equals(com.tencent.qqlitepro.util.Config.keywordAiMethod(context)),
+                new com.tencent.qqlitepro.hook.SettingsInjector.MethodConsumer() {
+                    @Override
+                    public void accept(boolean isPost) {
+                        com.tencent.qqlitepro.util.Config.setKeywordAiMethod(context,
+                                isPost ? "POST" : "GET");
+                    }
+                }), rootLp());
         viewGroup.addView(linearLayout2);
         makeGroupGap(viewGroup);
         viewGroup.addView(saveButton(context, "保存 AI 人格/模型配置", new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda145(context, editTextEdit, editTextEdit2, editTextEdit3, editTextEdit4)));
@@ -4229,7 +6173,16 @@ public final class SettingsInjector {
         if (str == null) {
             return;
         }
-        for (java.lang.String str2 : str.split("\n")) {
+        /*
+         * 关键：白名单的存储分隔符是 \u001F（见 collectSelectedPeers），
+         * 旧实现按 "\n" 切分 → 永远切不出条目 → sSelectedKeys 被清空，
+         * 之后 collectSelectedPeers() 得到空串，保存时把白名单覆盖成空
+         * （空 = 全部会话生效），表现为"白名单根本不生效"。
+         *
+         * 这里两种分隔符都兼容（\u001F 优先，\n 兜底）。
+         */
+        java.lang.String sep = str.indexOf('\u001F') >= 0 ? "\u001F" : "\n";
+        for (java.lang.String str2 : str.split(sep)) {
             java.lang.String strTrim = str2.trim();
             if (!strTrim.isEmpty()) {
                 java.lang.String[] strArrSplit = strTrim.split("\\|", 3);
@@ -4332,6 +6285,16 @@ public final class SettingsInjector {
         linearLayout.addView(textViewText, rootLp());
         android.widget.EditText editTextEdit3 = edit(context, com.tencent.qqlitepro.util.Config.summaryModel(context), "如 gpt-3.5-turbo（可留空）", 1);
         linearLayout.addView(editTextEdit3, inputLp());
+        /* 请求方法（GET / POST）：部分自建/第三方网关只接受 GET */
+        linearLayout.addView(methodRow(context,
+                !"GET".equals(com.tencent.qqlitepro.util.Config.summaryMethod(context)),
+                new com.tencent.qqlitepro.hook.SettingsInjector.MethodConsumer() {
+                    @Override
+                    public void accept(boolean isPost) {
+                        com.tencent.qqlitepro.util.Config.setSummaryMethod(context,
+                                isPost ? "POST" : "GET");
+                    }
+                }), rootLp());
         android.widget.TextView textViewText2 = text(context, "（总结风格、语言沿用 QQMax 「聊天总结」设置中的原有选项）", HINT, 10.0f, 8388611);
         textViewText2.setPadding(0, dp(context, 4.0f), 0, dp(context, 8.0f));
         linearLayout.addView(textViewText2, rootLp());
@@ -4357,7 +6320,7 @@ public final class SettingsInjector {
         scrollView.addView(linearLayout3, rootLp());
         android.widget.TextView textViewText3 = text(context, "", -6643546, 12.0f, 8388611);
         textViewText3.setPadding(dp(context, 8.0f), dp(context, 4.0f), dp(context, 8.0f), dp(context, 4.0f));
-        textViewText3.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        makeSelectable(textViewText3);
         linearLayout3.addView(textViewText3, rootLp());
         linearLayout2.addView(scrollView, rootLp());
         addLogTitleRow(context, linearLayout2, "日志输出", textViewText3);
@@ -4583,9 +6546,9 @@ public final class SettingsInjector {
                     if (zNoticeNodeDefault) {
                         strNoticeStr = strNoticeStr + "（默认）";
                     }
-                    linearLayout2.addView(text(context, strNoticeStr, -1, 14.0f, 8388611), rootLp());
+                    linearLayout2.addView(text(context, htmlDecode(strNoticeStr), -1, 14.0f, 8388611), rootLp());
                     if (strNoticeStr2 != null && !strNoticeStr2.isEmpty()) {
-                        android.widget.TextView textViewText = text(context, strNoticeStr2, -6643546, 12.0f, 8388611);
+                        android.widget.TextView textViewText = text(context, htmlDecode(strNoticeStr2), -6643546, 12.0f, 8388611);
                         textViewText.setPadding(0, dp(context, 2.0f), 0, 0);
                         linearLayout2.addView(textViewText, rootLp());
                     }
@@ -5050,6 +7013,137 @@ public final class SettingsInjector {
         openPage(viewGroup, 12);
     }
 
+    /**
+     * HTML 实体解码。
+     *
+     * 修复「群公告/公告正文显示 &amp; &lt; 一类字符」：
+     * 服务端下发的正文常带实体编码，TextView 不会自动转义，
+     * 必须客户端解码。覆盖命名实体 + 数字实体（&#38; / &#x26;）。
+     */
+    public static java.lang.String htmlDecode(java.lang.String in) {
+        if (in == null || in.isEmpty() || in.indexOf('&') < 0) {
+            return in == null ? "" : in;
+        }
+        /*
+         * 二次编码修复：
+         * 宿主下发的公告正文可能是「双重转义」的
+         * （如 &amp;#039; → 解一次变 &#039; → 还需再解一次才能到 '）。
+         * 这里最多循环 3 次，直到不再变化为止。
+         */
+        java.lang.String cur = in;
+        for (int round = 0; round < 3; round++) {
+            java.lang.String next = htmlDecodeOnce(cur);
+            if (next == null || next.equals(cur)) {
+                return next == null ? cur : next;
+            }
+            cur = next;
+        }
+        return cur;
+    }
+
+    /** 单次解码（内部实现） */
+    private static java.lang.String htmlDecodeOnce(java.lang.String in) {
+        if (in == null || in.isEmpty() || in.indexOf('&') < 0) {
+            return in == null ? "" : in;
+        }
+        java.lang.StringBuilder out = new java.lang.StringBuilder(in.length());
+        int i = 0;
+        int n = in.length();
+        while (i < n) {
+            char c = in.charAt(i);
+            if (c != '&') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            /*
+             * 找实体结束分号。
+             *
+             * 关键修复（"群公告换行后首个字符被 & 替换"）：
+             * 旧实现用 in.indexOf(';', i) 会**跨行**查找 ——
+             * 若 '&' 后面隔着换行才出现 ';'，且跨度 ≤10，
+             * 中间那一整段（含换行后的正常文字）会被当成实体名吞掉，
+             * 只吐出一个 '&'。
+             *
+             * 现在严格限制：分号必须紧邻、且中间不能出现换行/空格。
+             */
+            int semi = -1;
+            int maxScan = Math.min(in.length(), i + 12);
+            for (int k = i + 1; k < maxScan; k++) {
+                char ck = in.charAt(k);
+                if (ck == ';') {
+                    semi = k;
+                    break;
+                }
+                /* 换行 / 空白 / 非实体名字符 → 不是实体 */
+                if (ck == '\n' || ck == '\r' || ck == ' '
+                        || ck == '\t' || ck == '<' || ck == '>'
+                        || ck == '&' || ck == '"' || ck == '\'') {
+                    break;
+                }
+                /* 实体名只允许字母、数字、# */
+                if (!(Character.isLetterOrDigit(ck) || ck == '#')) {
+                    break;
+                }
+            }
+            if (semi < 0) {
+                out.append(c);
+                i++;
+                continue;
+            }
+            java.lang.String ent = in.substring(i + 1, semi);
+            java.lang.String rep = null;
+            if (ent.startsWith("#x") || ent.startsWith("#X")) {
+                try {
+                    rep = new java.lang.String(
+                            java.lang.Character.toChars(
+                                    java.lang.Integer.parseInt(ent.substring(2), 16)));
+                } catch (Throwable ignored) {
+                }
+            } else if (ent.startsWith("#")) {
+                try {
+                    rep = new java.lang.String(
+                            java.lang.Character.toChars(
+                                    java.lang.Integer.parseInt(ent.substring(1))));
+                } catch (Throwable ignored) {
+                }
+            } else {
+                java.lang.String k = ent.toLowerCase(java.util.Locale.US);
+                if ("amp".equals(k)) rep = "&";
+                else if ("lt".equals(k)) rep = "<";
+                else if ("gt".equals(k)) rep = ">";
+                else if ("quot".equals(k)) rep = "\"";
+                else if ("apos".equals(k)) rep = "'";
+                else if ("nbsp".equals(k)) rep = " ";
+                else if ("ensp".equals(k)) rep = " ";
+                else if ("emsp".equals(k)) rep = " ";
+                else if ("middot".equals(k)) rep = "·";
+                else if ("hellip".equals(k)) rep = "…";
+                else if ("mdash".equals(k)) rep = "—";
+                else if ("ndash".equals(k)) rep = "–";
+                else if ("ldquo".equals(k)) rep = "“";
+                else if ("rdquo".equals(k)) rep = "”";
+                else if ("lsquo".equals(k)) rep = "‘";
+                else if ("rsquo".equals(k)) rep = "’";
+                else if ("times".equals(k)) rep = "×";
+                else if ("divide".equals(k)) rep = "÷";
+                else if ("yen".equals(k)) rep = "¥";
+                else if ("copy".equals(k)) rep = "©";
+                else if ("reg".equals(k)) rep = "®";
+                else if ("trade".equals(k)) rep = "™";
+                else if ("deg".equals(k)) rep = "°";
+            }
+            if (rep != null) {
+                out.append(rep);
+                i = semi + 1;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
     private static void buildNoticeDetail(android.content.Context context, android.view.ViewGroup viewGroup) {
         java.lang.String strNoticeStr;
         android.widget.LinearLayout linearLayout = new android.widget.LinearLayout(context);
@@ -5079,7 +7173,7 @@ public final class SettingsInjector {
             strNoticeStr3 = "（时间未知）";
         }
         sb.append(strNoticeStr3);
-        android.widget.TextView textViewText2 = text(context, sb.toString(), -6643546, 13.0f, 8388611);
+        android.widget.TextView textViewText2 = text(context, htmlDecode(sb.toString()), -6643546, 13.0f, 8388611);
         textViewText2.setPadding(dp(context, 20.0f), dp(context, 2.0f), 0, 0);
         viewGroup.addView(textViewText2, rootLp());
         boolean zEquals = "plugin".equals(noticeStr(jsonObject, "type"));
@@ -5089,14 +7183,27 @@ public final class SettingsInjector {
         if (zEquals && (strNoticeStr = noticeStr(jsonObject, "url")) != null && !strNoticeStr.isEmpty() && !strNoticeStr4.contains(strNoticeStr)) {
             strNoticeStr4 = strNoticeStr4 + "\n" + strNoticeStr;
         }
-        android.widget.TextView textViewText3 = text(context, strNoticeStr4, TITLE, 14.0f, 8388611);
+        /*
+         * 公告正文可能带 HTML 实体（&amp; &lt; &gt; &quot; &nbsp; 及数字实体），
+         * 直接 setText 会原样显示 "&amp;" 这类字符。
+         * 这里统一解码为可读文本。
+         */
+        android.widget.TextView textViewText3 = text(context,
+                htmlDecode(strNoticeStr4), TITLE, 14.0f, 8388611);
         textViewText3.setPadding(dp(context, 20.0f), dp(context, 12.0f), dp(context, 20.0f), 0);
         if (zEquals) {
             sPluginNoticeTexts.add(textViewText3);
         }
         textViewText3.setTextIsSelectable(true);
         textViewText3.setLongClickable(true);
+        /*
+         * 先 attachLongPressCopy（内部会 linkify 并设置链接可点的 MovementMethod），
+         * 再 makeSelectable 统一收口。
+         * 由于 LinkClickMovementMethod 已改为「不消费触摸」，
+         * 两者叠加不会互相破坏：链接可点、文字可选、光标可拖。
+         */
         attachLongPressCopy(textViewText3);
+        makeSelectable(textViewText3);
         viewGroup.addView(textViewText3, rootLp());
         if ("update".equals(noticeStr(jsonObject, "type"))) {
             java.lang.String strNoticeStr5 = noticeStr(jsonObject, com.sun.mail.imap.IMAPStore.ID_VERSION);
@@ -5784,7 +7891,7 @@ public final class SettingsInjector {
         android.widget.TextView textViewText6 = text(context, "", -7288592, 12.0f, 8388611);
         sFileLog = textViewText6;
         textViewText6.setPadding(dp(context, 8.0f), dp(context, 4.0f), dp(context, 8.0f), dp(context, 4.0f));
-        sFileLog.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        makeSelectable(sFileLog, false);   /* 纯日志：不显示选择手柄 */
         linearLayout6.addView(sFileLog, rootLp());
         linearLayout5.addView(scrollView, rootLp());
         addLogTitleRow(context, linearLayout5, "运行日志", sFileLog);
@@ -6408,7 +8515,7 @@ public final class SettingsInjector {
         android.widget.TextView textViewText3 = text(context, "", -7288592, 12.0f, 8388611);
         sVoiceLog = textViewText3;
         textViewText3.setPadding(dp(context, 8.0f), dp(context, 4.0f), dp(context, 8.0f), dp(context, 4.0f));
-        sVoiceLog.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        makeSelectable(sVoiceLog, false);   /* 纯日志：不显示选择手柄 */
         linearLayout4.addView(sVoiceLog, rootLp());
         linearLayout3.addView(scrollView, rootLp());
         addLogTitleRow(context, linearLayout3, "运行日志", sVoiceLog);
@@ -6903,7 +9010,7 @@ public final class SettingsInjector {
         android.widget.TextView textViewText = text(context, "", -7288592, 12.0f, 8388611);
         sQqDynamicLog = textViewText;
         textViewText.setPadding(dp(context, 8.0f), dp(context, 4.0f), dp(context, 8.0f), dp(context, 4.0f));
-        sQqDynamicLog.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        makeSelectable(sQqDynamicLog, false);   /* 纯日志：不显示选择手柄 */
         linearLayout2.addView(sQqDynamicLog, rootLp());
         linearLayout.addView(scrollView, rootLp());
         addLogTitleRow(context, linearLayout, "操作日志", sQqDynamicLog);
@@ -8406,7 +10513,7 @@ public final class SettingsInjector {
         scrollView.addView(linearLayout4, rootLp());
         android.widget.TextView textViewText = text(context, mailLogDisplayText(), -7288592, 12.0f, 8388611);
         textViewText.setPadding(dp(context, 8.0f), dp(context, 4.0f), dp(context, 8.0f), dp(context, 4.0f));
-        textViewText.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        makeSelectable(textViewText);
         linearLayout4.addView(textViewText, rootLp());
         linearLayout3.addView(scrollView, rootLp());
         addLogTitleRow(context, linearLayout3, "发送日志", textViewText);
@@ -9401,7 +11508,7 @@ public final class SettingsInjector {
         android.widget.TextView textViewText2 = text(context, "", -7288592, 12.0f, 8388611);
         sPluginLog = textViewText2;
         textViewText2.setPadding(dp(context, 8.0f), dp(context, 4.0f), dp(context, 8.0f), dp(context, 4.0f));
-        sPluginLog.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        makeSelectable(sPluginLog, false);   /* 纯日志：不显示选择手柄 */
         linearLayout4.addView(sPluginLog, rootLp());
         linearLayout3.addView(scrollView, rootLp());
         addLogTitleRow(context, linearLayout3, "插件运行日志", sPluginLog);
@@ -11023,12 +13130,16 @@ public final class SettingsInjector {
             str = "";
         }
         textViewText.setText(new android.text.SpannableString(str));
-        textViewText.setTextIsSelectable(true);
-        textViewText.setLongClickable(true);
-        textViewText.setFocusable(true);
-        textViewText.setFocusableInTouchMode(true);
         textViewText.setLineSpacing(dp(context, 4.0f), 1.0f);
+        /*
+         * 顺序很重要：先 attachLongPressCopy（内部会 linkify 并设置
+         * LinkClickMovementMethod），再 makeSelectable 收口。
+         * 反过来的话 linkify 会把 movement 换掉，
+         * 于是又回到「触摸被吞、光标拖不动」的老问题。
+         * 两个 MovementMethod 现在都不消费触摸，可安全叠加。
+         */
         attachLongPressCopy(textViewText);
+        makeSelectable(textViewText);
         return textViewText;
     }
 
