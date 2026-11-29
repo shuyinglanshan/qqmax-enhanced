@@ -41,6 +41,8 @@ public final class Config {
     private static final java.lang.String KEY_KW_AI_API_KEY = "keyword_ai_api_key";
     private static final java.lang.String KEY_KW_AI_MODEL = "keyword_ai_model";
     private static final java.lang.String KEY_KW_AI_PERSONA = "keyword_ai_persona";
+    /** 关键词 AI 回复的请求方法：POST（默认）/ GET */
+    private static final java.lang.String KEY_KW_AI_METHOD = "keyword_ai_method";
     private static final java.lang.String KEY_KW_AI_URL = "keyword_ai_url";
     private static final java.lang.String KEY_MAIL_ADDR = "mail_addr";
     private static final java.lang.String KEY_MAIL_AUTH_CODE = "mail_auth_code";
@@ -75,6 +77,8 @@ public final class Config {
     private static final java.lang.String KEY_SHARD_ENABLED = "shard_enabled";
     private static final java.lang.String KEY_SUMMARY_API_KEY = "summary_api_key";
     private static final java.lang.String KEY_SUMMARY_MODEL = "summary_model";
+    /** AI 总结的请求方法：POST（默认）/ GET */
+    private static final java.lang.String KEY_SUMMARY_METHOD = "summary_method";
     private static final java.lang.String KEY_SUMMARY_URL = "summary_url";
     private static final java.lang.String KEY_SYSTEM_MEDIA_PICKER = "system_media_picker";
     private static final java.lang.String KEY_TRANSLATE_ENABLED = "translate_enabled";
@@ -99,6 +103,16 @@ public final class Config {
     private static volatile boolean sBulletinAll = true;
     private static volatile boolean sCatgirlEnabled = false;
     private static volatile java.lang.String sCatgirlSuffix = "";
+    /*
+     * 这两个字段原来只存在 SharedPreferences 里，没有进 Config 的 JSON 体系：
+     *   - buildJson() 不写
+     *   - applyJson() 不读
+     *   - reload() 优先读 JSON → 写进 prefs 的值永远不会被读到
+     * 于是「自定义后缀白名单 / 多规则」保存后重启就丢、判断也一直拿到空串。
+     * 现在补成正式字段，随配置文件一起读写。
+     */
+    private static volatile java.lang.String sCatgirlPeers = "";
+    private static volatile java.lang.String sCatgirlSuffixRules = "";
     private static volatile java.lang.String sDownloadDir = "";
     private static volatile java.lang.String sImageSaveDir = "";
     private static volatile java.lang.String sVideoSaveDir = "";
@@ -112,6 +126,8 @@ public final class Config {
     private static volatile java.lang.String sKwAiApiKey = "";
     private static volatile java.lang.String sKwAiModel = "";
     private static volatile java.lang.String sKwAiPersona = "";
+    /** 关键词 AI 请求方法：POST / GET */
+    private static volatile java.lang.String sKwAiMethod = "POST";
     private static volatile java.lang.String sKwAiUrl = "";
     private static long sLastRead = 0;
     /* 配置文件内容指纹：用于跳过无变化的重读 */
@@ -148,6 +164,8 @@ public final class Config {
     private static volatile boolean sShardEnabled = false;
     private static volatile java.lang.String sSummaryApiKey = "";
     private static volatile java.lang.String sSummaryModel = "";
+    /** AI 总结请求方法：POST / GET */
+    private static volatile java.lang.String sSummaryMethod = "POST";
     private static volatile java.lang.String sSummaryUrl = "";
     private static volatile boolean sSystemMediaPicker = true;
     private static volatile boolean sTranslateEnabled = true;
@@ -258,19 +276,33 @@ public final class Config {
     private static final java.lang.String KEY_CATGIRL_PEERS = "catgirl_peers";
 
     public static java.lang.String catgirlPeers(android.content.Context context) {
-        try {
-            return context.getSharedPreferences(PREFS, 0).getString(KEY_CATGIRL_PEERS, "");
-        } catch (java.lang.Throwable t) {
-            return "";
+        /*
+         * 改为从内存字段读（走 Config 的 reload 体系）。
+         * 原来直读 SharedPreferences，而 reload() 优先读 JSON，
+         * 两边数据源不一致 → 显示与生效值经常对不上。
+         */
+        if (!fastHit()) {
+            reload(context);
         }
+        return sCatgirlPeers == null ? "" : sCatgirlPeers;
     }
 
     public static void setCatgirlPeers(android.content.Context context, java.lang.String raw) {
+        String v = raw == null ? "" : raw;
+        /*
+         * 必须同步写进 Config 的内存字段 + JSON 配置文件。
+         *
+         * 原来只写 SharedPreferences，而 reload() 在有 qqlite_settings.json 时
+         * 优先读 JSON —— 于是这里写的值下次 reload 就被 JSON 里的旧值盖掉，
+         * 表现为「设置完重启就丢 / 白名单不生效」。
+         */
+        sCatgirlPeers = v;
         try {
             context.getSharedPreferences(PREFS, 0).edit()
-                    .putString(KEY_CATGIRL_PEERS, raw == null ? "" : raw).apply();
+                    .putString(KEY_CATGIRL_PEERS, v).apply();
         } catch (java.lang.Throwable ignored) {
         }
+        markDirtyAndPersist(context);
     }
 
     /** 给定 peerUid 是否允许追加后缀（空白名单=允许） */
@@ -282,11 +314,33 @@ public final class Config {
         if (peerUid == null) {
             return false;
         }
+        java.lang.String want = peerUid.trim();
+        if (want.isEmpty()) {
+            return false;
+        }
         for (java.lang.String one : peers.split("\u001F")) {
             if (one == null || one.trim().isEmpty()) continue;
             java.lang.String[] parts = one.split("\\|", 3);
-            if (parts.length > 0 && peerUid.equals(parts[0].trim())) {
+            if (parts.length <= 0) {
+                continue;
+            }
+            java.lang.String uid = parts[0] == null ? "" : parts[0].trim();
+            if (uid.isEmpty()) {
+                continue;
+            }
+            /* 1) uid 直接相等 */
+            if (want.equals(uid)) {
                 return true;
+            }
+            /* 2) 昵称里可能带 uin（uid|chatType|昵称），兜底匹配数字 */
+            for (int i = 1; i < parts.length; i++) {
+                java.lang.String seg = parts[i] == null ? "" : parts[i].trim();
+                if (seg.isEmpty()) {
+                    continue;
+                }
+                if (want.equals(seg) || seg.contains(want)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -300,19 +354,22 @@ public final class Config {
     private static final java.lang.String KEY_SUFFIX_RULES = "catgirl_suffix_rules";
 
     public static java.lang.String catgirlSuffixRules(android.content.Context context) {
-        try {
-            return context.getSharedPreferences(PREFS, 0).getString(KEY_SUFFIX_RULES, "");
-        } catch (java.lang.Throwable t) {
-            return "";
+        if (!fastHit()) {
+            reload(context);
         }
+        return sCatgirlSuffixRules == null ? "" : sCatgirlSuffixRules;
     }
 
     public static void setCatgirlSuffixRules(android.content.Context context, java.lang.String raw) {
+        String v = raw == null ? "" : raw;
+        /* 同上：必须同时落到内存 + JSON，否则重启被 JSON 旧值覆盖 */
+        sCatgirlSuffixRules = v;
         try {
             context.getSharedPreferences(PREFS, 0).edit()
-                    .putString(KEY_SUFFIX_RULES, raw == null ? "" : raw).apply();
+                    .putString(KEY_SUFFIX_RULES, v).apply();
         } catch (java.lang.Throwable ignored) {
         }
+        markDirtyAndPersist(context);
     }
 
     /** 解析后的规则：[后缀, 白名单(可为空)] */
@@ -378,12 +435,15 @@ public final class Config {
         if (i != 0 && i != 1) {
             i = 0;
         }
+        /*
+         * 直接用 markDirtyAndPersist：
+         * 原来先赋值再 reload 再赋值再 persist，
+         * reload 会用文件里的旧值覆盖刚设的 i，
+         * 且 sLoaded 未置位 → 下一次读取又 reload 一次，
+         * 表现为「发送模式切换后不生效 / 重启又变回去」。
+         */
         sSendMode = i;
-        if (!fastHit()) {
-            reload(context);
-        }
-        sSendMode = i;
-        persist(context);
+        markDirtyAndPersist(context);
     }
 
     public static boolean shardEnabled(android.content.Context context) {
@@ -906,6 +966,42 @@ public final class Config {
         return sKwAiPersona;
     }
 
+    /* ===== 请求方法（GET / POST） ===== */
+
+    /** AI 总结的请求方法，返回 "POST" 或 "GET" */
+    public static java.lang.String summaryMethod(android.content.Context context) {
+        if (!fastHit()) {
+            reload(context);
+        }
+        return normalizeMethod(sSummaryMethod);
+    }
+
+    public static void setSummaryMethod(android.content.Context context, java.lang.String m) {
+        sSummaryMethod = normalizeMethod(m);
+        markDirtyAndPersist(context);
+    }
+
+    /** 关键词 AI 回复的请求方法 */
+    public static java.lang.String keywordAiMethod(android.content.Context context) {
+        if (!fastHit()) {
+            reload(context);
+        }
+        return normalizeMethod(sKwAiMethod);
+    }
+
+    public static void setKeywordAiMethod(android.content.Context context, java.lang.String m) {
+        sKwAiMethod = normalizeMethod(m);
+        markDirtyAndPersist(context);
+    }
+
+    /** 只允许 POST / GET，其它值一律回落到 POST */
+    private static java.lang.String normalizeMethod(java.lang.String m) {
+        if (m != null && "GET".equalsIgnoreCase(m.trim())) {
+            return "GET";
+        }
+        return "POST";
+    }
+
     public static void setKeywordAiConfig(android.content.Context context, java.lang.String str, java.lang.String str2, java.lang.String str3, java.lang.String str4) {
         sKwAiUrl = str == null ? "" : str.trim();
         sKwAiApiKey = str2 == null ? "" : str2.trim();
@@ -1303,6 +1399,50 @@ public final class Config {
     private static final java.lang.String KEY_GROUP_STAT_DAYS = "group_stat_days";
     private static volatile int sGroupStatDays = 7;
 
+    /* ===== 消息气泡主题 ===== */
+    /** 当前启用的气泡主题 ID（空 = 宿主默认气泡） */
+    private static final java.lang.String KEY_BUBBLE_THEME_ID = "bubble_theme_id";
+    /** 气泡尺寸缩放（0.5 ~ 1.5，1.0 = 默认） */
+    private static final java.lang.String KEY_BUBBLE_SCALE = "bubble_scale";
+    private static volatile java.lang.String sBubbleThemeId = "";
+    private static volatile float sBubbleScale = 1.0f;
+
+    /** 当前气泡主题 ID（空串=默认） */
+    public static java.lang.String bubbleThemeId(android.content.Context context) {
+        if (!fastHit()) {
+            reload(context);
+        }
+        return sBubbleThemeId == null ? "" : sBubbleThemeId;
+    }
+
+    /** 气泡主题功能是否启用（有主题 ID 即启用） */
+    public static boolean bubbleEnabled(android.content.Context context) {
+        return !bubbleThemeId(context).isEmpty();
+    }
+
+    public static void setBubbleThemeId(android.content.Context context, java.lang.String id) {
+        sBubbleThemeId = id == null ? "" : id.trim();
+        markDirtyAndPersist(context);
+    }
+
+    /** 气泡缩放（0.5 ~ 1.5） */
+    public static float bubbleScale(android.content.Context context) {
+        if (!fastHit()) {
+            reload(context);
+        }
+        float v = sBubbleScale;
+        if (v < 0.5f) v = 0.5f;
+        if (v > 1.5f) v = 1.5f;
+        return v;
+    }
+
+    public static void setBubbleScale(android.content.Context context, float v) {
+        if (v < 0.5f) v = 0.5f;
+        if (v > 1.5f) v = 1.5f;
+        sBubbleScale = v;
+        markDirtyAndPersist(context);
+    }
+
     public static int groupStatDays(android.content.Context context) {
         if (!fastHit()) {
             reload(context);
@@ -1311,7 +1451,8 @@ public final class Config {
     }
 
     public static void setGroupStatDays(android.content.Context context, int days) {
-        sGroupStatDays = Math.max(1, Math.min(30, days));
+        /* 与设置页输入范围一致：1-7 天 */
+        sGroupStatDays = Math.max(1, Math.min(7, days));
         markDirtyAndPersist(context);
     }
 
@@ -1602,15 +1743,20 @@ public final class Config {
         jsonObject.addProperty(KEY_SUMMARY_URL, sSummaryUrl);
         jsonObject.addProperty(KEY_SUMMARY_API_KEY, sSummaryApiKey);
         jsonObject.addProperty(KEY_SUMMARY_MODEL, sSummaryModel);
+        jsonObject.addProperty(KEY_SUMMARY_METHOD, sSummaryMethod);
         jsonObject.addProperty(KEY_KW_AI_URL, sKwAiUrl);
         jsonObject.addProperty(KEY_KW_AI_API_KEY, sKwAiApiKey);
         jsonObject.addProperty(KEY_KW_AI_MODEL, sKwAiModel);
         jsonObject.addProperty(KEY_KW_AI_PERSONA, sKwAiPersona);
+        jsonObject.addProperty(KEY_KW_AI_METHOD, sKwAiMethod);
         jsonObject.addProperty(KEY_TRANSLATE_ENABLED, java.lang.Boolean.valueOf(sTranslateEnabled));
         jsonObject.addProperty(KEY_BULLETIN_ALL, java.lang.Boolean.valueOf(sBulletinAll));
         jsonObject.addProperty(KEY_SYSTEM_MEDIA_PICKER, java.lang.Boolean.valueOf(sSystemMediaPicker));
         jsonObject.addProperty(KEY_CATGIRL_ENABLED, java.lang.Boolean.valueOf(sCatgirlEnabled));
         jsonObject.addProperty(KEY_CATGIRL_SUFFIX, sCatgirlSuffix);
+        /* 下面两项原来没进 JSON，导致写在 prefs 里的值永远读不回来 */
+        jsonObject.addProperty(KEY_CATGIRL_PEERS, sCatgirlPeers);
+        jsonObject.addProperty(KEY_SUFFIX_RULES, sCatgirlSuffixRules);
         jsonObject.addProperty(KEY_NATIVE_PICKER, java.lang.Boolean.valueOf(sNativePicker));
         jsonObject.addProperty(KEY_SEND_MODE, java.lang.Integer.valueOf(sSendMode));
         jsonObject.addProperty(KEY_SHARD_ENABLED, java.lang.Boolean.valueOf(sShardEnabled));
@@ -1641,6 +1787,8 @@ public final class Config {
         jsonObject.addProperty(KEY_GROUP_TOAST, java.lang.Boolean.valueOf(sGroupToastEnabled));
         jsonObject.addProperty(KEY_TEMP_CHAT_ENABLED, java.lang.Boolean.valueOf(sTempChatEnabled));
         jsonObject.addProperty(KEY_GROUP_STAT_DAYS, java.lang.Integer.valueOf(sGroupStatDays));
+        jsonObject.addProperty(KEY_BUBBLE_THEME_ID, sBubbleThemeId);
+        jsonObject.addProperty(KEY_BUBBLE_SCALE, java.lang.Float.valueOf(sBubbleScale));
         jsonObject.addProperty(KEY_MAIL_WEB_BG, sMailWebBg);
         jsonObject.addProperty(KEY_FORCE_NOTICE_READ, sForceNoticeRead);
         return jsonObject;
@@ -1681,15 +1829,19 @@ public final class Config {
         sSummaryUrl = getStr(jsonObject, KEY_SUMMARY_URL, "");
         sSummaryApiKey = getStr(jsonObject, KEY_SUMMARY_API_KEY, "");
         sSummaryModel = getStr(jsonObject, KEY_SUMMARY_MODEL, "");
+        sSummaryMethod = normalizeMethod(getStr(jsonObject, KEY_SUMMARY_METHOD, "POST"));
         sKwAiUrl = getStr(jsonObject, KEY_KW_AI_URL, "");
         sKwAiApiKey = getStr(jsonObject, KEY_KW_AI_API_KEY, "");
         sKwAiModel = getStr(jsonObject, KEY_KW_AI_MODEL, "");
         sKwAiPersona = getStr(jsonObject, KEY_KW_AI_PERSONA, "");
+        sKwAiMethod = normalizeMethod(getStr(jsonObject, KEY_KW_AI_METHOD, "POST"));
         sTranslateEnabled = getBool(jsonObject, KEY_TRANSLATE_ENABLED, DEFAULT_ENABLED);
         sBulletinAll = getBool(jsonObject, KEY_BULLETIN_ALL, DEFAULT_ENABLED);
         sSystemMediaPicker = getBool(jsonObject, KEY_SYSTEM_MEDIA_PICKER, DEFAULT_ENABLED);
         sCatgirlEnabled = getBool(jsonObject, KEY_CATGIRL_ENABLED, false);
         sCatgirlSuffix = getStr(jsonObject, KEY_CATGIRL_SUFFIX, "");
+        sCatgirlPeers = getStr(jsonObject, KEY_CATGIRL_PEERS, "");
+        sCatgirlSuffixRules = getStr(jsonObject, KEY_SUFFIX_RULES, "");
         sNativePicker = getBool(jsonObject, KEY_NATIVE_PICKER, DEFAULT_ENABLED);
         int i2 = getInt(jsonObject, KEY_SEND_MODE, 0);
         if (i2 != 0 && i2 != 1) {
@@ -1732,6 +1884,27 @@ public final class Config {
         sMailDnd = getBool(jsonObject, KEY_MAIL_DND, false);
         sMailPinned = getBool(jsonObject, KEY_MAIL_PINNED, false);
         sMailEnabled = getBool(jsonObject, KEY_MAIL_ENABLED, DEFAULT_ENABLED);
+        /*
+         * ===== 修复「开关改完重启后又变回默认值」=====
+         *
+         * 下面三个键原来只写不读：
+         *   buildJson()  里有 addProperty(...)
+         *   applyJson()  里却没有对应赋值
+         * 结果配置写进文件了，但每次 reload 都用字段默认值，
+         * 表现为：
+         *   - 「官方群加入提示」关掉后，重启宿主又开始弹
+         *   - 「群聊消息统计天数」改了没用
+         *   - 「临时会话」总开关关了，重启后又自己打开
+         */
+        sGroupToastEnabled = getBool(jsonObject, KEY_GROUP_TOAST, true);
+        int statDays = getInt(jsonObject, KEY_GROUP_STAT_DAYS, 7);
+        sGroupStatDays = Math.max(1, Math.min(7, statDays));
+        sTempChatEnabled = getBool(jsonObject, KEY_TEMP_CHAT_ENABLED, true);
+        sBubbleThemeId = getStr(jsonObject, KEY_BUBBLE_THEME_ID, "");
+        float bs = getFloat(jsonObject, KEY_BUBBLE_SCALE, 1.0f);
+        if (bs < 0.5f) bs = 0.5f;
+        if (bs > 1.5f) bs = 1.5f;
+        sBubbleScale = bs;
         sMailWebBg = getStr(jsonObject, KEY_MAIL_WEB_BG, "");
         sForceNoticeRead = getStr(jsonObject, KEY_FORCE_NOTICE_READ, "");
     }
@@ -1762,6 +1935,12 @@ public final class Config {
             jsonObject.addProperty(KEY_SUMMARY_URL, sharedPreferences.getString(KEY_SUMMARY_URL, ""));
             jsonObject.addProperty(KEY_SUMMARY_API_KEY, sharedPreferences.getString(KEY_SUMMARY_API_KEY, ""));
             jsonObject.addProperty(KEY_SUMMARY_MODEL, sharedPreferences.getString(KEY_SUMMARY_MODEL, ""));
+            jsonObject.addProperty(KEY_SUMMARY_METHOD, sharedPreferences.getString(KEY_SUMMARY_METHOD, "POST"));
+            jsonObject.addProperty(KEY_KW_AI_URL, sharedPreferences.getString(KEY_KW_AI_URL, ""));
+            jsonObject.addProperty(KEY_KW_AI_API_KEY, sharedPreferences.getString(KEY_KW_AI_API_KEY, ""));
+            jsonObject.addProperty(KEY_KW_AI_MODEL, sharedPreferences.getString(KEY_KW_AI_MODEL, ""));
+            jsonObject.addProperty(KEY_KW_AI_PERSONA, sharedPreferences.getString(KEY_KW_AI_PERSONA, ""));
+            jsonObject.addProperty(KEY_KW_AI_METHOD, sharedPreferences.getString(KEY_KW_AI_METHOD, "POST"));
             jsonObject.addProperty(KEY_SEND_MODE, java.lang.Integer.valueOf(sharedPreferences.getInt(KEY_SEND_MODE, 0)));
             jsonObject.addProperty(KEY_SHARD_ENABLED, java.lang.Boolean.valueOf(sharedPreferences.getBoolean(KEY_SHARD_ENABLED, false)));
             jsonObject.addProperty(KEY_DOWNLOAD_DIR, sharedPreferences.getString(KEY_DOWNLOAD_DIR, ""));
@@ -1782,6 +1961,15 @@ public final class Config {
         return (jsonObject.has(str) && jsonObject.get(str).isJsonPrimitive()) ? jsonObject.get(str).getAsLong() : j;
     }
 
+    private static float getFloat(com.google.gson.JsonObject jsonObject, java.lang.String str, float def) {
+        try {
+            return (jsonObject.has(str) && jsonObject.get(str).isJsonPrimitive())
+                    ? jsonObject.get(str).getAsFloat() : def;
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
     private static java.lang.String getStr(com.google.gson.JsonObject jsonObject, java.lang.String str, java.lang.String str2) {
         return (jsonObject.has(str) && jsonObject.get(str).isJsonPrimitive()) ? jsonObject.get(str).getAsString() : str2;
     }
@@ -1791,7 +1979,20 @@ public final class Config {
             return;
         }
         try {
-            writeText(configFile(context), GSON.toJson((com.google.gson.JsonElement) buildJson()));
+            java.io.File f = configFile(context);
+            writeText(f, GSON.toJson((com.google.gson.JsonElement) buildJson()));
+            /*
+             * 同步更新「文件指纹」。
+             *
+             * reload() 用 length + lastModified 判断是否需要重读；
+             * persist() 刚写完文件却不更新指纹的话，
+             * 下一次 reload 会误判成"文件被外部改动"，白白重读+重解析一次
+             * （在 UI 线程上就是一次多余的主线程 IO）。
+             */
+            if (f != null && f.exists()) {
+                sCfgLength = f.length();
+                sCfgMtime = f.lastModified();
+            }
         } catch (java.lang.Throwable unused) {
         }
         com.tencent.qqlitepro.util.Log.i("保存设置 port=" + sPort + " mode=" + sMode + " auto=" + sAutoTask);
@@ -1866,6 +2067,8 @@ public final class Config {
         sSummaryUrl = "";
         sSummaryApiKey = "";
         sSummaryModel = "";
+        sSummaryMethod = "POST";
+        sKwAiMethod = "POST";
         sKwAiUrl = "";
         sKwAiApiKey = "";
         sKwAiModel = "";
@@ -1893,6 +2096,12 @@ public final class Config {
         sMailEnabled = DEFAULT_ENABLED;
         sMailWebBg = "";
         sForceNoticeRead = "";
+        /* 恢复默认时必须一并复位，否则"恢复默认"后这几项还是旧值 */
+        sGroupToastEnabled = true;
+        sGroupStatDays = 7;
+        sBubbleThemeId = "";
+        sBubbleScale = 1.0f;
+        sTempChatEnabled = true;
         sLoaded = DEFAULT_ENABLED;
         sLastRead = java.lang.System.currentTimeMillis();
         try {
