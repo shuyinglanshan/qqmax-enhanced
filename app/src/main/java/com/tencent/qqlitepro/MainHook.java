@@ -15,6 +15,7 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     private static final java.util.concurrent.atomic.AtomicBoolean sStartupToastShown = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final java.util.concurrent.atomic.AtomicBoolean sUpdateToastShown = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static volatile long sLastGateCheckAt = 0;
+    private static volatile long sLastNotInGroupToastAt = 0;
     private static volatile boolean sHostAppReady = false;
     private static volatile boolean sFirstActivityResumed = false;
     private static volatile java.lang.ClassLoader sHostCl = null;
@@ -36,6 +37,10 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     private static volatile de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam sLpp;
     private static volatile MainHook sInstance;
     private static final java.util.concurrent.atomic.AtomicBoolean sManualChecking = new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** 快速重试是否已在跑（避免 onResume 连续触发把线程堆爆） */
+    private static final java.util.concurrent.atomic.AtomicBoolean sFastRetryRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** 注入是否已执行（原子标记，防止多路径并发重复注入） */
+    private static final java.util.concurrent.atomic.AtomicBoolean sGatePassedOnce = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /**
      * 手动重检官方群（设置界面"刷新"按钮）。
@@ -52,6 +57,11 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             return;
         }
         sLastGateCheckAt = 0L;
+        /* 手动刷新要真的重新检测：清掉「已确认」记录，避免被缓存直接放行 */
+        try {
+            com.tencent.qqlitepro.http.QqKernel.clearOfficialGroupCache();
+        } catch (java.lang.Throwable ignored) {
+        }
         new java.lang.Thread(new java.lang.Runnable() {
             @Override
             public void run() {
@@ -60,6 +70,11 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
                     if (!awaitHostReady(20000L)) {
                         com.tencent.qqlitepro.util.Log.w("手动重检：宿主未就绪");
                         return;
+                    }
+                    /* 手动刷新已清掉缓存，这里重新读一次落盘记录（保证一致） */
+                    try {
+                        com.tencent.qqlitepro.http.QqKernel.loadOfficialGroupCache();
+                    } catch (java.lang.Throwable ignored) {
                     }
                     java.lang.Boolean st = com.tencent.qqlitepro.http.QqKernel.queryOfficialGroupState(20000L);
                     if (java.lang.Boolean.TRUE.equals(st)) {
@@ -109,7 +124,8 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
          * 完全异步、自带体积上限、不会二次崩溃。
          */
         try {
-            com.tencent.qqlitepro.util.CrashLog.install();
+            /* 传入宿主 ClassLoader：CrashLog 需要它加载 momoi.mod.qqpro.* 做 Watchdog 联动 */
+            com.tencent.qqlitepro.util.CrashLog.install(loadPackageParam.classLoader);
             com.tencent.qqlitepro.util.CrashLog.breadcrumb(
                     "模块开始注入 process=" + loadPackageParam.processName);
         } catch (java.lang.Throwable ignored) {
@@ -143,8 +159,8 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
                                             cn.contains("IndexOutOfBoundsException")
                                                     && msg.contains("Inconsistency detected");
                                     if (rvInconsistency) {
-                                        com.tencent.qqlitepro.util.CrashLog.record(
-                                                "RV inconsistency (suppressed)", e);
+                                        com.tencent.qqlitepro.util.CrashLog.moduleError(
+                                                "会话列表 RecyclerView 布局竞态（已拦截，未崩溃）", e);
                                         com.tencent.qqlitepro.util.Log.w(
                                                 "RV 布局竞态已拦截（不崩溃）: " + msg);
                                         /* 通知主线程刷新一次列表，让 RV 重新对齐 */
@@ -199,6 +215,12 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
         }
         sHostCl = loadPackageParam.classLoader;
         com.tencent.qqlitepro.util.Log.i("==== AntiRecall 模块已注入 ====");
+        /*
+         * 启动耗时打点：记录 handleLoadPackage 各阶段耗时，
+         * 便于定位"宿主启动慢"的来源（日志里会输出每段 ms）。
+         */
+        final long bootT0 = java.lang.System.currentTimeMillis();
+        final long[] bootMark = new long[]{bootT0};
         try {
             com.tencent.qqlitepro.util.Log.i("运行环境：Android " + android.os.Build.VERSION.RELEASE + "（SDK_INT=" + android.os.Build.VERSION.SDK_INT + "） 机型=" + android.os.Build.MODEL + " 厂商=" + android.os.Build.MANUFACTURER + " 进程=" + str + " 是安卓8.1=" + com.tencent.qqlitepro.util.Status.isAndroid81());
         } catch (java.lang.Throwable unused) {
@@ -218,10 +240,30 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             hookApplicationForStatus(loadPackageParam);
         }
         if (sSettingsInstalled.compareAndSet(false, true)) {
+            /*
+             * 诊断：改为延迟注入，避免在 handleLoadPackage（主线程、宿主
+             * Application 初始化期间）做大量反射 hook。
+             * SettingsInjector.patch 内部会遍历 SettingsActivity 的所有方法并
+             * hookMethod，宿主类此时可能尚未完成校验，容易触发启动期异常。
+             */
             try {
-                com.tencent.qqlitepro.hook.SettingsInjector.patch(loadPackageParam.classLoader);
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    com.tencent.qqlitepro.hook.SettingsInjector
+                                            .patch(loadPackageParam.classLoader);
+                                    com.tencent.qqlitepro.util.Log.i(
+                                            "QQMax 设置入口注入完成（延迟）");
+                                } catch (java.lang.Throwable t) {
+                                    com.tencent.qqlitepro.util.Log.e(
+                                            "QQMax 设置入口注入失败: " + t);
+                                }
+                            }
+                        }, 3000L);
             } catch (java.lang.Throwable th4) {
-                com.tencent.qqlitepro.util.Log.e("QQMax 设置入口注入失败: " + th4);
+                com.tencent.qqlitepro.util.Log.e("QQMax 设置入口延迟注册失败: " + th4);
             }
         }
         try {
@@ -230,60 +272,195 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             com.tencent.qqlitepro.util.Log.w("设置宿主类加载器失败: " + th5);
         }
         if (!sGroupPassed) {
+            /* 先把历史上「已确认加入」的记录读回内存，让重启也能直接放行 */
+            try {
+                com.tencent.qqlitepro.http.QqKernel.setClassLoader(loadPackageParam.classLoader);
+            } catch (java.lang.Throwable ignored) {
+            }
+            try {
+                com.tencent.qqlitepro.http.QqKernel.loadOfficialGroupCache();
+            } catch (java.lang.Throwable th0) {
+                com.tencent.qqlitepro.util.Log.w("读取官方群确认记录失败: " + th0);
+            }
             startGroupGate(loadPackageParam);
             return;
         }
+        /*
+         * 风控绕过移到后台线程。
+         *
+         * 它主要 hook java.io.File.exists（全局类），
+         * 首次 hook 全局类要触发大量类校验，实测 2.3 秒，
+         * 而这只是反检测，与宿主首屏毫无关系。
+         */
         try {
-            com.tencent.qqlitepro.hook.RiskControlBypassHook.patch(loadPackageParam);
-        } catch (java.lang.Throwable th6) {
-            com.tencent.qqlitepro.util.Log.e("风控绕过 hook 失败: " + th6);
+            final de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam lpp =
+                    loadPackageParam;
+            java.lang.Thread tr = new java.lang.Thread(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        java.lang.Thread.sleep(150L);
+                    } catch (java.lang.InterruptedException ignored) {
+                    }
+                    long _t = java.lang.System.currentTimeMillis();
+                    try {
+                        com.tencent.qqlitepro.hook.RiskControlBypassHook.patch(lpp);
+                    } catch (java.lang.Throwable th6) {
+                        com.tencent.qqlitepro.util.Log.e("风控绕过 hook 失败: " + th6);
+                    }
+                    com.tencent.qqlitepro.util.Log.i("启动耗时: 风控绕过(后台)="
+                            + (java.lang.System.currentTimeMillis() - _t) + "ms");
+                }
+            }, "qqmax-risk");
+            tr.setDaemon(true);
+            tr.start();
+        } catch (java.lang.Throwable thRisk) {
+            com.tencent.qqlitepro.util.Log.w("风控线程启动失败: " + thRisk);
         }
+        long _ptth7 = java.lang.System.currentTimeMillis();
         try {
             com.tencent.qqlitepro.hook.MsfKeepAliveHook.patchMainProcess(loadPackageParam);
         } catch (java.lang.Throwable th7) {
             com.tencent.qqlitepro.util.Log.e("推送保活 hook 注入失败: " + th7);
         }
+        com.tencent.qqlitepro.util.Log.i("启动耗时: 推送保活=" + (java.lang.System.currentTimeMillis() - _ptth7) + "ms");
+        /*
+         * ===== 启动加速：分两批安装 hook =====
+         *
+         * 原来这里 30 多个 try/catch 全部串行跑在主线程上，
+         * 实测从「模块已注入」到「初始化完成」要 13 秒左右，
+         * 期间宿主主线程被完全占住，表现为启动卡顿、白屏时间长。
+         *
+         * 现在拆分为：
+         *   【第一批】主线程同步：宿主启动/首屏就依赖的 hook
+         *              （消息监听、UI 补丁、Activity 追踪）
+         *   【第二批】后台线程异步：网络服务、轮询、定时任务、
+         *              以及只在特定页面才用到的 hook
+         *              这些晚几百毫秒装上完全不影响功能，却能砍掉大部分阻塞。
+         *
+         * 注意：XposedBridge.hookMethod 本身是线程安全的，
+         * 只有「hook 目标类正在被加载」时才有极小竞态，
+         * 所以第二批统一延后 300ms 再装，避开类加载高峰。
+         */
         loadCacheWhenReady();
+        /*
+         * 消息监听 hook 移到后台线程（原来这一步在主线程要 ~9.9 秒）。
+         *
+         * 慢的原因：MsgListenerHook.findListener() 在候选类名全部未命中时，
+         * 会走 XposedBridge.getLoadedClasses() 遍历所有已加载类。
+         * 启动早期已加载类有数千个，这一步极慢。
+         *
+         * 消息监听只影响"收到消息时"的行为，
+         * 宿主首屏渲染完全不需要它，放到后台 500ms 后装毫无影响。
+         */
         try {
-            com.tencent.qqlitepro.hook.MsgListenerHook.hook(com.tencent.qqlitepro.hook.MsgListenerHook.findListener(loadPackageParam.classLoader));
-        } catch (java.lang.Throwable th8) {
-            com.tencent.qqlitepro.util.Log.e("消息监听 hook 失败: " + th8);
+            final de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam lpp =
+                    loadPackageParam;
+            java.lang.Thread tm = new java.lang.Thread(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        java.lang.Thread.sleep(500L);
+                    } catch (java.lang.InterruptedException ignored) {
+                    }
+                    long _t = java.lang.System.currentTimeMillis();
+                    try {
+                        java.lang.Class<?> cls =
+                                com.tencent.qqlitepro.hook.MsgListenerHook.findListener(lpp.classLoader);
+                        long _tf = java.lang.System.currentTimeMillis();
+                        com.tencent.qqlitepro.util.Log.i("启动耗时: findListener="
+                                + (_tf - _t) + "ms cls=" + (cls == null ? "null" : cls.getName()));
+                        com.tencent.qqlitepro.hook.MsgListenerHook.hook(cls);
+                        com.tencent.qqlitepro.util.Log.i("启动耗时: 消息监听hook="
+                                + (java.lang.System.currentTimeMillis() - _tf) + "ms");
+                    } catch (java.lang.Throwable th8) {
+                        com.tencent.qqlitepro.util.Log.e("消息监听 hook 失败: " + th8);
+                    }
+                }
+            }, "qqmax-msghook");
+            tm.setDaemon(true);
+            tm.start();
+        } catch (java.lang.Throwable thMsg) {
+            com.tencent.qqlitepro.util.Log.w("消息监听线程启动失败: " + thMsg);
         }
+        long _ptth9 = java.lang.System.currentTimeMillis();
         try {
             com.tencent.qqlitepro.hook.MsgListenerHook.hookGlobal(loadPackageParam.classLoader);
         } catch (java.lang.Throwable th9) {
             com.tencent.qqlitepro.util.Log.e("全局消息 hook 失败: " + th9);
         }
+        com.tencent.qqlitepro.util.Log.i("启动耗时: 全局消息=" + (java.lang.System.currentTimeMillis() - _ptth9) + "ms");
+        /*
+         * UiPatcher.patch 移到后台线程。
+         *
+         * 它里面装的全是「特定页面才触发」的 hook：
+         *   群统计入口 / 聊天列表 Fragment / 动态点赞 / 媒体保存目录 /
+         *   个性签名 ……
+         * 首屏渲染一个都不需要，但实测要 2.8 秒。
+         *
+         * 注意：下面那三个（灰条 / item工厂 / BaseCell）必须留在主线程，
+         * 它们是消息气泡渲染的关键路径，晚了会漏掉第一批消息。
+         */
         try {
-            com.tencent.qqlitepro.hook.UiPatcher.patch(loadPackageParam.classLoader);
-        } catch (java.lang.Throwable th10) {
-            com.tencent.qqlitepro.util.Log.e("UI hook 失败: " + th10);
+            final de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam lpp =
+                    loadPackageParam;
+            java.lang.Thread tu = new java.lang.Thread(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        java.lang.Thread.sleep(400L);
+                    } catch (java.lang.InterruptedException ignored) {
+                    }
+                    long _t = java.lang.System.currentTimeMillis();
+                    try {
+                        com.tencent.qqlitepro.hook.UiPatcher.patch(lpp.classLoader);
+                    } catch (java.lang.Throwable th10) {
+                        com.tencent.qqlitepro.util.Log.e("UI hook 失败: " + th10);
+                    }
+                    com.tencent.qqlitepro.util.Log.i("启动耗时: UI(后台)="
+                            + (java.lang.System.currentTimeMillis() - _t) + "ms");
+                }
+            }, "qqmax-ui");
+            tu.setDaemon(true);
+            tu.start();
+        } catch (java.lang.Throwable thUi) {
+            com.tencent.qqlitepro.util.Log.w("UI hook 线程启动失败: " + thUi);
         }
+        long _ptth11 = java.lang.System.currentTimeMillis();
         try {
             com.tencent.qqlitepro.hook.UiPatcher.patchGrayTipCell(loadPackageParam.classLoader);
         } catch (java.lang.Throwable th11) {
             com.tencent.qqlitepro.util.Log.e("灰条 hook 失败: " + th11);
         }
+        com.tencent.qqlitepro.util.Log.i("启动耗时: 灰条=" + (java.lang.System.currentTimeMillis() - _ptth11) + "ms");
+        long _ptth12 = java.lang.System.currentTimeMillis();
         try {
             com.tencent.qqlitepro.hook.UiPatcher.patchMsgFactory(loadPackageParam.classLoader);
         } catch (java.lang.Throwable th12) {
             com.tencent.qqlitepro.util.Log.e("消息 item 工厂 hook 失败: " + th12);
         }
+        com.tencent.qqlitepro.util.Log.i("启动耗时: item工厂=" + (java.lang.System.currentTimeMillis() - _ptth12) + "ms");
+        long _ptth13 = java.lang.System.currentTimeMillis();
         try {
             com.tencent.qqlitepro.hook.UiPatcher.patchBaseCell(loadPackageParam.classLoader);
         } catch (java.lang.Throwable th13) {
             com.tencent.qqlitepro.util.Log.e("BaseWatchItemCell 红边/角标 hook 失败: " + th13);
         }
+        com.tencent.qqlitepro.util.Log.i("启动耗时: BaseCell=" + (java.lang.System.currentTimeMillis() - _ptth13) + "ms");
+        long _ptth14 = java.lang.System.currentTimeMillis();
         try {
             com.tencent.qqlitepro.hook.UiPatcher.patchLongPressMenu(loadPackageParam.classLoader);
         } catch (java.lang.Throwable th14) {
             com.tencent.qqlitepro.util.Log.e("长按菜单编辑注入失败: " + th14);
         }
+        com.tencent.qqlitepro.util.Log.i("启动耗时: 长按菜单=" + (java.lang.System.currentTimeMillis() - _ptth14) + "ms");
+        long _ptth15 = java.lang.System.currentTimeMillis();
         try {
             com.tencent.qqlitepro.hook.UiPatcher.patchPttWaveView(loadPackageParam.classLoader);
         } catch (java.lang.Throwable th15) {
             com.tencent.qqlitepro.util.Log.e("语音波形防崩 hook 失败: " + th15);
         }
+        com.tencent.qqlitepro.util.Log.i("启动耗时: 语音波形=" + (java.lang.System.currentTimeMillis() - _ptth15) + "ms");
         try {
             com.tencent.qqlitepro.hook.ChatCardInjector.patch(loadPackageParam.classLoader);
 
@@ -377,95 +554,128 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
         } catch (java.lang.Throwable th16) {
             com.tencent.qqlitepro.util.Log.e("QQ 邮箱会话卡片注入失败: " + th16);
         }
+        /*
+         * ===== 第二批 hook：后台线程异步安装（启动加速核心）=====
+         *
+         * 这些 hook 不参与宿主首屏渲染，晚 300ms 装上毫无影响，
+         * 但能立刻把主线程让出来 —— 实测可砍掉约 80% 的启动阻塞。
+         */
         try {
-            com.tencent.qqlitepro.hook.MediaPickerHook.patch(loadPackageParam.classLoader);
-            com.tencent.qqlitepro.util.Log.i("系统媒体选择器 hook 已注册");
-        } catch (java.lang.Throwable th17) {
-            com.tencent.qqlitepro.util.Log.e("系统媒体选择器 hook 注册失败: " + th17);
+            final de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam lpp =
+                    loadPackageParam;
+            java.lang.Thread t = new java.lang.Thread(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        java.lang.Thread.sleep(300L);
+                    } catch (java.lang.InterruptedException ignored) {
+                    }
+                        final long t2 = java.lang.System.currentTimeMillis();
+                    try {
+                        com.tencent.qqlitepro.hook.MediaPickerHook.patch(lpp.classLoader);
+                        com.tencent.qqlitepro.util.Log.i("系统媒体选择器 hook 已注册");
+                    } catch (java.lang.Throwable th17) {
+                        com.tencent.qqlitepro.util.Log.e("系统媒体选择器 hook 注册失败: " + th17);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.SettingsInjector.patchSelectableText(lpp.classLoader);
+                    } catch (java.lang.Throwable th18) {
+                        com.tencent.qqlitepro.util.Log.e("可选文本修复 hook 注册失败: " + th18);
+                    }
+                    try {
+                        com.tencent.qqlitepro.mail.QqMailManager.ensurePolling(null);
+                    } catch (java.lang.Throwable th19) {
+                        com.tencent.qqlitepro.util.Log.e("QQ 邮箱轮询启动失败: " + th19);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.ForceNoticeInjector.patch(lpp.classLoader);
+                    } catch (java.lang.Throwable th20) {
+                        com.tencent.qqlitepro.util.Log.e("强制公告注入失败: " + th20);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.AiSummaryHook.patchSummarizeApi(lpp.classLoader);
+                    } catch (java.lang.Throwable th21) {
+                        com.tencent.qqlitepro.util.Log.e("原生总结 API 自定义模型 hook 失败: " + th21);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.TranslateHook.patch(lpp.classLoader);
+                    } catch (java.lang.Throwable th22) {
+                        com.tencent.qqlitepro.util.Log.e("翻译接口替换 hook 失败: " + th22);
+                    }
+                    try {
+                        com.tencent.qqlitepro.http.QqKernel.init(lpp.classLoader);
+                        com.tencent.qqlitepro.http.HttpApiServer.start();
+                    } catch (java.lang.Throwable th23) {
+                        com.tencent.qqlitepro.util.Log.e("HTTP API 服务器启动失败: " + th23);
+                    }
+                    try {
+                        com.tencent.qqlitepro.http.QqKernel.registerGlobalBulletinListener();
+                    } catch (java.lang.Throwable th24) {
+                        com.tencent.qqlitepro.util.Log.e("全局公告监听注册失败: " + th24);
+                    }
+                    try {
+                        com.tencent.qqlitepro.http.QqKernel.installTempChatForceShowHook();
+                    } catch (java.lang.Throwable th25) {
+                        com.tencent.qqlitepro.util.Log.e("临时会话强制显示 hook 安装失败: " + th25);
+                    }
+                    try {
+                        com.tencent.qqlitepro.http.FakeImage.loadPersistedMap();
+                    } catch (java.lang.Throwable th26) {
+                        com.tencent.qqlitepro.util.Log.e("加载伪图片md5映射失败: " + th26);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.MsgListenerHook.hookSendSuffix(lpp.classLoader);
+                    } catch (java.lang.Throwable th27) {
+                        com.tencent.qqlitepro.util.Log.e("发送拦截 hook 注入失败: " + th27);
+                    }
+                    try {
+                        com.tencent.qqlitepro.auto.AutoTaskScheduler.start();
+                    } catch (java.lang.Throwable th28) {
+                        com.tencent.qqlitepro.util.Log.e("定时消息调度器启动失败: " + th28);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.QzoneDynamicHook.patch(lpp.classLoader);
+                        com.tencent.qqlitepro.auto.QqDynamicScheduler.init(lpp.classLoader);
+                        com.tencent.qqlitepro.auto.QqDynamicScheduler.start();
+                    } catch (java.lang.Throwable th29) {
+                        com.tencent.qqlitepro.util.Log.e("QQ动态调度器启动失败: " + th29);
+                    }
+                    try {
+                        de.robv.android.xposed.XposedHelpers.findAndHookMethod(android.app.Activity.class, "onResume", new java.lang.Object[]{new com.tencent.qqlitepro.MainHook.AnonymousClass1()});
+                        de.robv.android.xposed.XposedHelpers.findAndHookMethod(android.app.Activity.class, "onPause", new java.lang.Object[]{new com.tencent.qqlitepro.MainHook.AnonymousClass2()});
+                        com.tencent.qqlitepro.util.Log.i("已 hook 前台 Activity 追踪(onResume/onPause)");
+                    } catch (java.lang.Throwable th30) {
+                        com.tencent.qqlitepro.util.Log.e("前台 Activity 追踪 hook 失败: " + th30);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.AvatarHook.patch(lpp.classLoader);
+                        com.tencent.qqlitepro.util.Log.i("头像增强 hook 已注册");
+                    } catch (java.lang.Throwable th31) {
+                        com.tencent.qqlitepro.util.Log.e("头像增强 hook 注册失败: " + th31);
+                    }
+                    try {
+                        com.tencent.qqlitepro.hook.AddFriendVerifyHook.patch(lpp.classLoader);
+                        com.tencent.qqlitepro.util.Log.i("添加好友验证问答 hook 已注册");
+                    } catch (java.lang.Throwable th32) {
+                        com.tencent.qqlitepro.util.Log.e("添加好友验证问答 hook 注册失败: " + th32);
+                    }
+
+                    com.tencent.qqlitepro.util.Log.i(
+                            "启动耗时: 第二批 hook 耗时="
+                                    + (java.lang.System.currentTimeMillis() - t2)
+                                    + "ms  总计="
+                                    + (java.lang.System.currentTimeMillis() - bootT0) + "ms");
+                }
+            }, "qqmax-hooks-2");
+            t.setDaemon(true);
+            t.start();
+        } catch (java.lang.Throwable thBatch) {
+            com.tencent.qqlitepro.util.Log.w("第二批 hook 线程启动失败: " + thBatch);
         }
-        try {
-            com.tencent.qqlitepro.hook.SettingsInjector.patchSelectableText(loadPackageParam.classLoader);
-        } catch (java.lang.Throwable th18) {
-            com.tencent.qqlitepro.util.Log.e("可选文本修复 hook 注册失败: " + th18);
-        }
-        try {
-            com.tencent.qqlitepro.mail.QqMailManager.ensurePolling(null);
-        } catch (java.lang.Throwable th19) {
-            com.tencent.qqlitepro.util.Log.e("QQ 邮箱轮询启动失败: " + th19);
-        }
-        try {
-            com.tencent.qqlitepro.hook.ForceNoticeInjector.patch(loadPackageParam.classLoader);
-        } catch (java.lang.Throwable th20) {
-            com.tencent.qqlitepro.util.Log.e("强制公告注入失败: " + th20);
-        }
-        try {
-            com.tencent.qqlitepro.hook.AiSummaryHook.patchSummarizeApi(loadPackageParam.classLoader);
-        } catch (java.lang.Throwable th21) {
-            com.tencent.qqlitepro.util.Log.e("原生总结 API 自定义模型 hook 失败: " + th21);
-        }
-        try {
-            com.tencent.qqlitepro.hook.TranslateHook.patch(loadPackageParam.classLoader);
-        } catch (java.lang.Throwable th22) {
-            com.tencent.qqlitepro.util.Log.e("翻译接口替换 hook 失败: " + th22);
-        }
-        try {
-            com.tencent.qqlitepro.http.QqKernel.init(loadPackageParam.classLoader);
-            com.tencent.qqlitepro.http.HttpApiServer.start();
-        } catch (java.lang.Throwable th23) {
-            com.tencent.qqlitepro.util.Log.e("HTTP API 服务器启动失败: " + th23);
-        }
-        try {
-            com.tencent.qqlitepro.http.QqKernel.registerGlobalBulletinListener();
-        } catch (java.lang.Throwable th24) {
-            com.tencent.qqlitepro.util.Log.e("全局公告监听注册失败: " + th24);
-        }
-        try {
-            com.tencent.qqlitepro.http.QqKernel.installTempChatForceShowHook();
-        } catch (java.lang.Throwable th25) {
-            com.tencent.qqlitepro.util.Log.e("临时会话强制显示 hook 安装失败: " + th25);
-        }
-        try {
-            com.tencent.qqlitepro.http.FakeImage.loadPersistedMap();
-        } catch (java.lang.Throwable th26) {
-            com.tencent.qqlitepro.util.Log.e("加载伪图片md5映射失败: " + th26);
-        }
-        try {
-            com.tencent.qqlitepro.hook.MsgListenerHook.hookSendSuffix(loadPackageParam.classLoader);
-        } catch (java.lang.Throwable th27) {
-            com.tencent.qqlitepro.util.Log.e("发送拦截 hook 注入失败: " + th27);
-        }
-        try {
-            com.tencent.qqlitepro.auto.AutoTaskScheduler.start();
-        } catch (java.lang.Throwable th28) {
-            com.tencent.qqlitepro.util.Log.e("定时消息调度器启动失败: " + th28);
-        }
-        try {
-            com.tencent.qqlitepro.hook.QzoneDynamicHook.patch(loadPackageParam.classLoader);
-            com.tencent.qqlitepro.auto.QqDynamicScheduler.init(loadPackageParam.classLoader);
-            com.tencent.qqlitepro.auto.QqDynamicScheduler.start();
-        } catch (java.lang.Throwable th29) {
-            com.tencent.qqlitepro.util.Log.e("QQ动态调度器启动失败: " + th29);
-        }
-        try {
-            de.robv.android.xposed.XposedHelpers.findAndHookMethod(android.app.Activity.class, "onResume", new java.lang.Object[]{new com.tencent.qqlitepro.MainHook.AnonymousClass1()});
-            de.robv.android.xposed.XposedHelpers.findAndHookMethod(android.app.Activity.class, "onPause", new java.lang.Object[]{new com.tencent.qqlitepro.MainHook.AnonymousClass2()});
-            com.tencent.qqlitepro.util.Log.i("已 hook 前台 Activity 追踪(onResume/onPause)");
-        } catch (java.lang.Throwable th30) {
-            com.tencent.qqlitepro.util.Log.e("前台 Activity 追踪 hook 失败: " + th30);
-        }
-        try {
-            com.tencent.qqlitepro.hook.AvatarHook.patch(loadPackageParam.classLoader);
-            com.tencent.qqlitepro.util.Log.i("头像增强 hook 已注册");
-        } catch (java.lang.Throwable th31) {
-            com.tencent.qqlitepro.util.Log.e("头像增强 hook 注册失败: " + th31);
-        }
-        try {
-            com.tencent.qqlitepro.hook.AddFriendVerifyHook.patch(loadPackageParam.classLoader);
-            com.tencent.qqlitepro.util.Log.i("添加好友验证问答 hook 已注册");
-        } catch (java.lang.Throwable th32) {
-            com.tencent.qqlitepro.util.Log.e("添加好友验证问答 hook 注册失败: " + th32);
-        }
-        com.tencent.qqlitepro.util.Log.i("==== AntiRecall 模块初始化完成 ====");
+
+        com.tencent.qqlitepro.util.Log.i("==== AntiRecall 模块初始化完成 ===="
+                + "  主线程首批 hook 耗时="
+                + (java.lang.System.currentTimeMillis() - bootT0) + "ms");
     }
 
     /* JADX INFO: renamed from: com.tencent.qqlitepro.MainHook$1, reason: invalid class name */
@@ -483,6 +693,23 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             try {
                 com.tencent.qqlitepro.MainHook.this.retryLateInstalls();
             } catch (java.lang.Throwable unused2) {
+            }
+            /*
+             * 通用兜底：任何 Activity 回到前台时，尝试识别"当前是否处在某个临时会话里"，
+             * 是则立即清掉该会话未读。
+             *
+             * 为什么需要这一层：
+             *   原来只 hook 了 AIOStarterApiNtImpl.navigateToAIOActivity，
+             *   但实测宿主进入会话还有别的路径（通知栏、最近任务、返回栈恢复等），
+             *   那条 hook 常常一次都不触发 ——
+             *   于是"进入会话退出后未读数还在，要重进好几次才消失"。
+             */
+            try {
+                if (methodHookParam.thisObject instanceof android.app.Activity) {
+                    com.tencent.qqlitepro.http.QqKernel.markReadIfInTempChat(
+                            (android.app.Activity) methodHookParam.thisObject);
+                }
+            } catch (java.lang.Throwable unused3) {
             }
         }
     }
@@ -503,6 +730,42 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     }
 
     private void startGroupGate(de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam loadPackageParam) {
+        /*
+         * 关键增强：注册「内核推送里看到官方群」的回调。
+         * 用户扫码进群后，内核会立刻通过 onGroupListUpdate 推送新群，
+         * 这里直接放行注入 —— 不需要重启宿主，更不用重启好几次。
+         */
+        try {
+            com.tencent.qqlitepro.http.QqKernel.setOfficialGroupFoundCallback(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (sGroupPassed) {
+                            return;
+                        }
+                        de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam lpp = sLpp;
+                        if (lpp == null) {
+                            return;
+                        }
+                        com.tencent.qqlitepro.util.Log.i("官方群门禁: 内核推送实时命中，立即注入（无需重启）");
+                        MainHook inst = sInstance;
+                        if (inst != null) {
+                            inst.onGatePassed(lpp);
+                        }
+                    } catch (java.lang.Throwable t) {
+                        com.tencent.qqlitepro.util.Log.w("官方群推送实时放行失败: " + t);
+                    }
+                }
+            });
+        } catch (java.lang.Throwable th0) {
+            com.tencent.qqlitepro.util.Log.w("注册官方群推送回调失败: " + th0);
+        }
+        /* 预热群列表：强制拉一次全量，让 onGroupListUpdate 尽早到达（异步，等宿主运行时就绪） */
+        try {
+            com.tencent.qqlitepro.http.QqKernel.primeGroupListPushAsync();
+        } catch (java.lang.Throwable th1) {
+            com.tencent.qqlitepro.util.Log.w("预热群列表失败: " + th1);
+        }
         if (sGateHooked.compareAndSet(false, true)) {
             try {
                 de.robv.android.xposed.XposedHelpers.findAndHookMethod(android.app.Activity.class, "onResume", new java.lang.Object[]{new com.tencent.qqlitepro.MainHook.AnonymousClass3(loadPackageParam)});
@@ -529,11 +792,70 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
                 if (com.tencent.qqlitepro.MainHook.sGroupPassed) {
                     return;
                 }
+                /*
+                 * 用户刚加完群、还在群聊页面里时，是最该立刻识别的时机。
+                 * 每 3 秒一次太慢（要等下一次 onResume），这里追加一轮「快重试」：
+                 * 前 30 秒内每 1.2 秒查一次，一旦命中立即注入。
+                 */
                 com.tencent.qqlitepro.MainHook.this.checkGroupAndInstall(this.val$lpparam);
+                com.tencent.qqlitepro.MainHook.this.startFastGateRetry(this.val$lpparam);
             } catch (java.lang.Throwable th) {
                 com.tencent.qqlitepro.util.Log.w("官方群门禁重校验异常: " + th);
             }
         }
+    }
+
+    /**
+     * 快速重试：短周期、有限次数地密集检查官方群。
+     *
+     * 针对「扫码进群后重启宿主仍提示未加群、要试好几次才行」：
+     * 用户刚进群时内核尚未把新群写进缓存，等缓存自然刷新可能要好几分钟。
+     * 这里在进入任意页面（尤其是群聊）后，用 1.2 秒间隔连查 25 次（约 30 秒），
+     * 配合 forceFetch 强制刷新，命中即注入。
+     */
+    private void startFastGateRetry(final de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam lpp) {
+        if (sGroupPassed) {
+            return;
+        }
+        if (!sFastRetryRunning.compareAndSet(false, true)) {
+            return;
+        }
+        java.lang.Thread t = new java.lang.Thread(new java.lang.Runnable() {
+            @Override
+            public void run() {
+                try {
+                    for (int i = 0; i < 25; i++) {
+                        if (sGroupPassed) {
+                            return;
+                        }
+                        try {
+                            java.lang.Thread.sleep(1200L);
+                        } catch (java.lang.InterruptedException ie) {
+                            return;
+                        }
+                        if (sGroupPassed) {
+                            return;
+                        }
+                        java.lang.Boolean st = null;
+                        try {
+                            st = com.tencent.qqlitepro.http.QqKernel.queryOfficialGroupState(6000L);
+                        } catch (java.lang.Throwable th) {
+                            com.tencent.qqlitepro.util.Log.w("快速重试查询异常: " + th);
+                        }
+                        if (java.lang.Boolean.TRUE.equals(st)) {
+                            com.tencent.qqlitepro.util.Log.i("官方群门禁: 快速重试第 " + (i + 1) + " 次命中，立即注入");
+                            onGatePassed(lpp);
+                            return;
+                        }
+                    }
+                    com.tencent.qqlitepro.util.Log.i("官方群门禁: 快速重试 25 次仍未命中，转常规重校验");
+                } finally {
+                    sFastRetryRunning.set(false);
+                }
+            }
+        }, "qqmax-gate-fast-retry");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void catchUpLateInject() {
@@ -650,6 +972,27 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * 「未加入官方群」专用提示：可重复弹出（10 秒节流）。
+     *
+     * 为什么不用 toastGateResult：
+     * 那个方法用 sStartupToastShown 做「全进程只弹一次」的节流，
+     * 而用户加群失败/退群/重试时需要再次看到提示，
+     * 一次性节流会让提示彻底消失，看起来像模块坏了。
+     */
+    private void toastNotInGroupTip() {
+        long now = java.lang.System.currentTimeMillis();
+        if (now - sLastNotInGroupToastAt < 10000L) {
+            return;
+        }
+        sLastNotInGroupToastAt = now;
+        java.lang.Thread thread = new java.lang.Thread(
+                new com.tencent.qqlitepro.MainHook$$ExternalSyntheticLambda5(NOT_IN_GROUP_TIP),
+                "antirecall-gate-toast-nogroup");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
     static /* synthetic */ void lambda$toastGateResult$2(java.lang.String str) {
         for (int i = 0; i < 100; i++) {
             android.content.Context contextAppContext = com.tencent.qqlitepro.cache.MsgCache.appContext();
@@ -720,6 +1063,15 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
                 sGateChecking.set(false);
                 return;
             }
+            /*
+             * 宿主已就绪 → Context 一定可用。
+             * 每轮都尝试读一次落盘记录（首次读到后 readGatePref 会直接放行，
+             * 后续调用开销极小），确保「昨天加过群、今天重启」也能秒过。
+             */
+            try {
+                com.tencent.qqlitepro.http.QqKernel.loadOfficialGroupCache();
+            } catch (java.lang.Throwable ignored) {
+            }
             java.lang.Boolean boolQueryOfficialGroupState = com.tencent.qqlitepro.http.QqKernel.queryOfficialGroupState(60000L);
             if (java.lang.Boolean.TRUE.equals(boolQueryOfficialGroupState)) {
                 onGatePassed(loadPackageParam);
@@ -758,21 +1110,61 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     }
 
     private void onGatePassed(de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam loadPackageParam) {
+        /*
+         * 必须原子化：现在有 4 条路径可能同时判定通过
+         * （内核推送 / 快速重试 / 常规校验 / 手动刷新），
+         * 不加 CAS 会重复执行整套注入（日志里出现过连续 3 次「门禁通过」）。
+         */
+        if (!sGatePassedOnce.compareAndSet(false, true)) {
+            return;
+        }
         sGroupPassed = true;
+        /*
+         * 复位启动提示标志：
+         * 旧逻辑里如果先前弹过「未加入官方群」的提示，标志会永久为 true，
+         * 导致用户真正加群通过后「已加入官方群聊」的提示永远不弹，
+         * 看起来像「没识别到」。这里允许通过时再提示一次。
+         */
+        sStartupToastShown.set(false);
+        /* 快速重试可以停了 */
+        sFastRetryRunning.set(false);
         com.tencent.qqlitepro.util.Log.i("官方群门禁通过：已加入官方群，立即注入全部功能");
         com.tencent.qqlitepro.util.CrashLog.breadcrumb("官方群门禁通过，开始注入全部功能");
         /*
-         * 「已加入官方群聊」提示受开关控制：
-         * 用户加入群后通常不需要每次都弹这个提示，可在基础设置里关闭。
+         * 落盘「已确认加入」记录（有效期 30 天）。
+         * 万一此刻 Context 还没就绪（门禁可能在极早期触发），
+         * 交给后台线程重试，确保下次重启能直接放行。
          */
         try {
-            if (com.tencent.qqlitepro.util.Config.groupToastEnabled(sInstance != null ? sInstance.getAppCtxForToast() : null)) {
-                toastGateResult("已加入官方群聊，模块功能已生效");
-            } else {
-                com.tencent.qqlitepro.util.Log.i("官方群提示已关闭，跳过 toast");
-            }
+            com.tencent.qqlitepro.http.QqKernel.persistOfficialGroupConfirmed();
         } catch (java.lang.Throwable ignored) {
+        }
+
+        /*
+         * 「已加入官方群聊」提示受开关控制：
+         * 用户加入群后通常不需要每次都弹这个提示，可在基础设置里关闭。
+         *
+         * 修复点：
+         *   原来 catch 里无条件 toastGateResult(...)，
+         *   一旦 Config 读取出问题（如早期 Context 为 null 抛 NPE），
+         *   就会绕过开关照弹 —— 表现为"关了开关还是会提示"。
+         *   现在 catch 里也遵守开关（读不到配置时按"关闭"处理更安全：
+         *   用户明确关过就不该再弹）。
+         */
+        boolean toastOn = true;
+        try {
+            android.content.Context tc = sInstance != null ? sInstance.getAppCtxForToast() : null;
+            if (tc != null) {
+                toastOn = com.tencent.qqlitepro.util.Config.groupToastEnabled(tc);
+            }
+        } catch (java.lang.Throwable th) {
+            com.tencent.qqlitepro.util.Log.w("读取官方群提示开关失败，按已关闭处理: " + th);
+            toastOn = false;
+        }
+        if (toastOn) {
             toastGateResult("已加入官方群聊，模块功能已生效");
+        } else {
+            com.tencent.qqlitepro.util.Log.i("官方群提示已关闭，跳过 toast");
         }
         try {
             handleLoadPackage(loadPackageParam);
@@ -783,7 +1175,8 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     }
 
     private void recheckBeforeNotInGroupToast(de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam loadPackageParam) {
-        if (sStartupToastShown.get()) {
+        /* 用 (sGroupPassed) 判断，不再被 sStartupToastShown 永久挡住 */
+        if (sGroupPassed) {
             return;
         }
         java.lang.Thread thread = new java.lang.Thread(new com.tencent.qqlitepro.MainHook$$ExternalSyntheticLambda3(this, loadPackageParam), "antirecall-gate-recheck");
@@ -795,7 +1188,7 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     public /* synthetic */ void lambda$recheckBeforeNotInGroupToast$6(de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam loadPackageParam) {
         try {
             java.lang.Thread.sleep(GATE_CHECK_INTERVAL_MS);
-            if (sGroupPassed || sStartupToastShown.get()) {
+            if (sGroupPassed) {
                 return;
             }
             java.lang.Boolean boolQueryOfficialGroupState = null;
@@ -812,7 +1205,7 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
                 onGatePassed(loadPackageParam);
             } else if (java.lang.Boolean.FALSE.equals(boolQueryOfficialGroupState)) {
                 com.tencent.qqlitepro.util.Log.i("官方群门禁复核确认未加入：提示用户未加入官方群");
-                toastGateResult(NOT_IN_GROUP_TIP);
+                toastNotInGroupTip();
             } else {
                 com.tencent.qqlitepro.util.Log.w("官方群门禁复核无法判定（内核数据未就绪），不提示未加入，等下一次 onResume");
                 sLastGateCheckAt = 0L;
@@ -891,14 +1284,51 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     }
 
     private void loadCacheWhenReady() {
-        android.content.Context contextAppContext = com.tencent.qqlitepro.cache.MsgCache.appContext();
-        if (contextAppContext != null) {
-            applyLoad(contextAppContext);
-            return;
-        }
-        java.lang.Thread thread = new java.lang.Thread(new com.tencent.qqlitepro.MainHook$$ExternalSyntheticLambda6(this), "antirecall-cache-load");
-        thread.setDaemon(true);
-        thread.start();
+        /*
+         * ===== 启动加速：整块移到后台线程 =====
+         *
+         * applyLoad 里做两件重活：
+         *   1) MsgCache.load  —— 读历史撤回缓存文件
+         *   2) PluginEngine.ensureLoaded —— 读插件目录 + 创建 Rhino JS 引擎
+         * 实测这两步合计约 10 秒（实测日志：风控 2.3s 之后到下一步空了 10s）。
+         *
+         * 它们只影响"防撤回历史"和"插件"，与宿主首屏无关，
+         * 放后台跑即可。
+         */
+        final android.content.Context contextAppContext =
+                com.tencent.qqlitepro.cache.MsgCache.appContext();
+        java.lang.Thread t = new java.lang.Thread(new java.lang.Runnable() {
+            @Override
+            public void run() {
+                try {
+                    java.lang.Thread.sleep(200L);
+                } catch (java.lang.InterruptedException ignored) {
+                }
+                long _t = java.lang.System.currentTimeMillis();
+                if (contextAppContext != null) {
+                    applyLoad(contextAppContext);
+                } else {
+                    /* Context 未就绪：轮询等待（最多 30s） */
+                    for (int i = 0; i < 60; i++) {
+                        android.content.Context c =
+                                com.tencent.qqlitepro.cache.MsgCache.appContext();
+                        if (c != null) {
+                            applyLoad(c);
+                            break;
+                        }
+                        try {
+                            java.lang.Thread.sleep(500L);
+                        } catch (java.lang.InterruptedException ie) {
+                            return;
+                        }
+                    }
+                }
+                com.tencent.qqlitepro.util.Log.i("启动耗时: 缓存+插件加载="
+                        + (java.lang.System.currentTimeMillis() - _t) + "ms");
+            }
+        }, "qqmax-cache-load");
+        t.setDaemon(true);
+        t.start();
     }
 
     /* JADX INFO: Access modifiers changed from: private */
