@@ -448,6 +448,15 @@ public final class QqDynamicScheduler {
         if (!inited || sCl == null) {
             return "内核尚未就绪（hook 未注册）";
         }
+        /*
+         * 修复「别人一发动态就秒赞」：
+         * processLatest 原本没有时间过滤，捕获到的新动态（哪怕刚刚发出）
+         * 一旦触发「立即执行」就会被立即点赞，表现为秒赞。
+         *
+         * 现在与 processToday 保持一致：跳过今天 0 点之后发布的动态，
+         * 只处理昨天及更早的动态。用户次日定时任务会统一处理今天的内容。
+         */
+        long cutoffToday = todayStartMillis();
         int iPrepareFeeds = prepareFeeds();
         java.util.Set<java.lang.String> blacklist = com.tencent.qqlitepro.http.QqDynamic.parseBlacklist(com.tencent.qqlitepro.util.Config.qqDynamicBlacklist(context));
         boolean z4 = !blacklist.isEmpty(); /* 黑名单非空时启用过滤 */
@@ -474,6 +483,12 @@ public final class QqDynamicScheduler {
                 break;
             }
             com.tencent.qqlitepro.auto.QqDynamicScheduler.FeedRecord next = it.next();
+            /* 今天发的动态跳过（防秒赞），与 processToday 一致 */
+            if (next.timeMs > 0 && next.timeMs >= cutoffToday) {
+                com.tencent.qqlitepro.util.Log.i("QQ动态: 跳过今天的新动态（防秒赞） "
+                        + (next.nick == null || next.nick.isEmpty() ? next.key : next.nick));
+                continue;
+            }
             if (z4) {
                 z3 = z4;
                 i2 = i3;
