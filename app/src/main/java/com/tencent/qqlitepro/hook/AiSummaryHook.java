@@ -121,55 +121,141 @@ public final class AiSummaryHook {
         return strStylePrompt + "\n（请使用语言：" + str2 + " 输出）";
     }
 
-    private static java.lang.String post(java.lang.String str, java.lang.String str2, java.lang.String str3) throws java.lang.Exception {
-        java.io.BufferedReader bufferedReader;
-        java.net.HttpURLConnection httpURLConnection = (java.net.HttpURLConnection) new java.net.URL(str).openConnection();
+    /**
+     * 发起 AI 请求。
+     *
+     * @param str  完整 URL
+     * @param str2 API Key（可空）
+     * @param str3 请求体 JSON
+     * @param method "POST"（默认）或 "GET"
+     *
+     * GET 模式说明（很多第三方/自建 OpenAI 兼容网关只接受 GET 查询参数）：
+     *   把原本的 JSON body 拆成 URL 查询参数：
+     *     ?model=xxx&messages=[...]&stream=false
+     *   messages 这类数组/对象参数按 JSON 原样编码后放入 query。
+     *   同时仍然设置 Authorization 头，兼容需要鉴权的网关。
+     */
+    private static java.lang.String post(java.lang.String str, java.lang.String str2,
+                                        java.lang.String str3, java.lang.String method)
+            throws java.lang.Exception {
+        boolean isGet = "GET".equalsIgnoreCase(method == null ? "" : method.trim());
+
+        java.net.HttpURLConnection httpURLConnection;
+        if (isGet) {
+            java.lang.String full = buildGetUrl(str, str3);
+            java.net.URL url = new java.net.URL(full);
+            httpURLConnection = (java.net.HttpURLConnection) url.openConnection();
+        } else {
+            java.net.HttpURLConnection c =
+                    (java.net.HttpURLConnection) new java.net.URL(str).openConnection();
+            httpURLConnection = c;
+        }
+
         try {
-            httpURLConnection.setRequestMethod("POST");
-            httpURLConnection.setDoOutput(true);
+            httpURLConnection.setRequestMethod(isGet ? "GET" : "POST");
             httpURLConnection.setConnectTimeout(15000);
             httpURLConnection.setReadTimeout(60000);
-            httpURLConnection.setRequestProperty("Content-Type", "application/json");
+            if (!isGet) {
+                httpURLConnection.setDoOutput(true);
+                httpURLConnection.setRequestProperty("Content-Type", "application/json");
+            }
+            httpURLConnection.setRequestProperty("Accept", "application/json");
             if (str2 != null && !str2.isEmpty()) {
                 httpURLConnection.setRequestProperty("Authorization", "Bearer " + str2);
             }
-            byte[] bytes = str3.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            httpURLConnection.setRequestProperty("Content-Length", java.lang.String.valueOf(bytes.length));
-            java.io.OutputStream outputStream = httpURLConnection.getOutputStream();
-            try {
-                outputStream.write(bytes);
-                outputStream.flush();
-                outputStream.close();
-                int responseCode = httpURLConnection.getResponseCode();
-                if (responseCode >= 200 && responseCode < 300) {
-                    bufferedReader = new java.io.BufferedReader(new java.io.InputStreamReader(httpURLConnection.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
-                } else {
-                    bufferedReader = new java.io.BufferedReader(new java.io.InputStreamReader(httpURLConnection.getErrorStream(), java.nio.charset.StandardCharsets.UTF_8));
+
+            if (!isGet) {
+                byte[] bytes = str3.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                httpURLConnection.setRequestProperty("Content-Length", java.lang.String.valueOf(bytes.length));
+                java.io.OutputStream outputStream = httpURLConnection.getOutputStream();
+                try {
+                    outputStream.write(bytes);
+                    outputStream.flush();
+                } finally {
+                    outputStream.close();
                 }
-                java.lang.StringBuilder sb = new java.lang.StringBuilder();
-                while (true) {
-                    java.lang.String line = bufferedReader.readLine();
-                    if (line == null) {
-                        break;
-                    }
-                    sb.append(line);
-                    sb.append('\n');
-                }
-                bufferedReader.close();
-                if (responseCode < 200 || responseCode >= 300) {
-                    throw new java.lang.RuntimeException("HTTP " + responseCode + ": " + ((java.lang.Object) sb));
-                }
-                java.lang.String string = sb.toString();
-                httpURLConnection.disconnect();
-                return string;
-            } catch (java.lang.Throwable th) {
-                outputStream.close();
-                throw th;
             }
-        } catch (java.lang.Throwable th2) {
+
+            int responseCode = httpURLConnection.getResponseCode();
+            java.io.InputStream is = (responseCode >= 200 && responseCode < 300)
+                    ? httpURLConnection.getInputStream()
+                    : httpURLConnection.getErrorStream();
+            java.lang.StringBuilder sb = new java.lang.StringBuilder();
+            if (is != null) {
+                java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(is, java.nio.charset.StandardCharsets.UTF_8));
+                try {
+                    java.lang.String line;
+                    while ((line = br.readLine()) != null) {
+                        sb.append(line);
+                        sb.append('\n');
+                    }
+                } finally {
+                    br.close();
+                }
+            }
+            com.tencent.qqlitepro.util.Log.i("AI 请求: " + (isGet ? "GET" : "POST")
+                    + " -> HTTP " + responseCode);
+            if (responseCode < 200 || responseCode >= 300) {
+                throw new java.lang.RuntimeException("HTTP " + responseCode + ": " + sb);
+            }
+            return sb.toString();
+        } finally {
             httpURLConnection.disconnect();
-            throw th2;
         }
+    }
+
+    /**
+     * 把 POST 的 JSON body 转成 GET 的查询串。
+     *
+     * 例：
+     *   {"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false}
+     *   →  ?model=gpt-4o&messages=[{"role":"user","content":"hi"}]&stream=false
+     *
+     * 说明：messages 保留原始 JSON（URL 编码后），这是 OpenAI 兼容网关
+     * 在 GET 下唯一能表达对话结构的通用形式；标量按普通参数处理。
+     */
+    private static java.lang.String buildGetUrl(java.lang.String baseUrl, java.lang.String bodyJson) {
+        try {
+            if (bodyJson == null || bodyJson.trim().isEmpty()) {
+                return baseUrl;
+            }
+            org.json.JSONObject o = new org.json.JSONObject(bodyJson);
+            java.lang.StringBuilder q = new java.lang.StringBuilder();
+            java.util.Iterator<java.lang.String> keys = o.keys();
+            while (keys.hasNext()) {
+                java.lang.String k = keys.next();
+                java.lang.Object v = o.opt(k);
+                if (v == null || v == org.json.JSONObject.NULL) {
+                    continue;
+                }
+                java.lang.String vs;
+                if (v instanceof org.json.JSONArray || v instanceof org.json.JSONObject) {
+                    vs = v.toString();          /* 数组/对象保留 JSON 原文 */
+                } else {
+                    vs = java.lang.String.valueOf(v);
+                }
+                if (q.length() > 0) {
+                    q.append('&');
+                }
+                q.append(java.net.URLEncoder.encode(k, "UTF-8"));
+                q.append('=');
+                q.append(java.net.URLEncoder.encode(vs, "UTF-8"));
+            }
+            if (q.length() == 0) {
+                return baseUrl;
+            }
+            return baseUrl + (baseUrl.indexOf('?') >= 0 ? "&" : "?") + q;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("构造 GET URL 失败: " + t);
+            return baseUrl;
+        }
+    }
+
+    /** 兼容旧调用：默认 POST */
+    private static java.lang.String post(java.lang.String str, java.lang.String str2,
+                                        java.lang.String str3) throws java.lang.Exception {
+        return post(str, str2, str3, "POST");
     }
 
     private static java.lang.String buildRequestBody(java.lang.String str, java.lang.String str2, java.lang.String str3, java.util.List<java.lang.String> list) {
@@ -306,6 +392,12 @@ public final class AiSummaryHook {
     }
 
     public static java.lang.String testRequest(java.lang.String str, java.lang.String str2, java.lang.String str3) {
+        return testRequest(str, str2, str3, "POST");
+    }
+
+    /** 测试连接（可指定请求方法） */
+    public static java.lang.String testRequest(java.lang.String str, java.lang.String str2,
+                                              java.lang.String str3, java.lang.String method) {
         if (str == null) {
             return "错误: 请先填写有效的请求地址";
         }
@@ -319,7 +411,7 @@ public final class AiSummaryHook {
             if (str2 != null) {
                 strTrim = str2.trim();
             }
-            java.lang.String strPost = post(strTrim2, strTrim, str4);
+            java.lang.String strPost = post(strTrim2, strTrim, str4, method);
             java.lang.String strExtractText = extractText(strPost);
             java.lang.StringBuilder sb = new java.lang.StringBuilder("成功 (");
             sb.append(strPost.length());
@@ -336,6 +428,17 @@ public final class AiSummaryHook {
     }
 
     public static java.lang.String keywordReply(java.lang.String str, java.lang.String str2, java.lang.String str3, java.lang.String str4, java.lang.String str5) {
+        return keywordReply(str, str2, str3, str4, str5, "POST");
+    }
+
+    /**
+     * 关键词 AI 回复（可指定请求方法）。
+     *
+     * @param method "POST"（默认）或 "GET"，来自设置页的「请求方法」
+     */
+    public static java.lang.String keywordReply(java.lang.String str, java.lang.String str2,
+                                                java.lang.String str3, java.lang.String str4,
+                                                java.lang.String str5, java.lang.String method) {
         if (str != null) {
             try {
                 if (!str.trim().isEmpty()) {
@@ -358,7 +461,7 @@ public final class AiSummaryHook {
                     if (str2 != null) {
                         strTrim = str2.trim();
                     }
-                    java.lang.String strPost = post(strTrim3, strTrim, str6);
+                    java.lang.String strPost = post(strTrim3, strTrim, str6, method);
                     java.lang.String strExtractText = extractText(strPost);
                     if (strExtractText.isEmpty()) {
                         strExtractText = strPost.trim();
@@ -389,7 +492,9 @@ public final class AiSummaryHook {
             return "";
         }
         try {
-            java.lang.String strPost = post(strSummaryUrl.trim(), strSummaryApiKey, buildRequestBody(strSummaryModel, str, str2, list));
+            java.lang.String strPost = post(strSummaryUrl.trim(), strSummaryApiKey,
+                    buildRequestBody(strSummaryModel, str, str2, list),
+                    com.tencent.qqlitepro.util.Config.summaryMethod(context));
             java.lang.String strExtractText = extractText(strPost);
             if (strExtractText.isEmpty()) {
                 strExtractText = strPost.trim();
