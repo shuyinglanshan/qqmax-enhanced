@@ -1682,6 +1682,18 @@ public class QqMailManager {
     }
 
     public static synchronized void ensurePolling(android.content.Context context) {
+        /*
+         * 开关联动：关闭「QQ邮箱功能」后不应再轮询收件箱。
+         * 这里的判断放在最前面，避免后续任何路径绕过开关。
+         */
+        try {
+            android.content.Context chk = context != null
+                    ? context : com.tencent.qqlitepro.cache.MsgCache.appContext();
+            if (chk != null && !com.tencent.qqlitepro.util.Config.mailEnabled(chk)) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             android.content.Context applicationContext = context != null ? context.getApplicationContext() : appContext();
             if (applicationContext == null) {
