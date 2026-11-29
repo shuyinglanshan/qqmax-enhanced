@@ -191,8 +191,14 @@ public final class QqMaxReporter {
         }
         sb.append(",\"nickname\":\"").append(escapeJson(nick)).append("\"");
         String v = clientVersion();
-        if (v != null && v.matches("[0-9]+(\\.[0-9]+)*")) {
-            sb.append(",\"version\":\"").append(v).append("\"");
+        /*
+         * 版本号：BuildConfig.VERSION_NAME 原样上报。
+         * 旧实现用 "[0-9]+(\.[0-9]+)*" 过滤，会把 "1.2.3-fix2" 这类
+         * 合法版本号整条丢弃（version 字段为空），导致统计不到版本分布。
+         * 现在只要求非空。
+         */
+        if (v != null && !v.trim().isEmpty()) {
+            sb.append(",\"version\":\"").append(v.trim()).append("\"");
         }
         sb.append("}");
         return post("/users/report", sb.toString());
@@ -212,8 +218,14 @@ public final class QqMaxReporter {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"qq\":\"").append(qq).append("\"");
         String v = clientVersion();
-        if (v != null && v.matches("[0-9]+(\\.[0-9]+)*")) {
-            sb.append(",\"version\":\"").append(v).append("\"");
+        /*
+         * 版本号：BuildConfig.VERSION_NAME 原样上报。
+         * 旧实现用 "[0-9]+(\.[0-9]+)*" 过滤，会把 "1.2.3-fix2" 这类
+         * 合法版本号整条丢弃（version 字段为空），导致统计不到版本分布。
+         * 现在只要求非空。
+         */
+        if (v != null && !v.trim().isEmpty()) {
+            sb.append(",\"version\":\"").append(v.trim()).append("\"");
         }
         sb.append("}");
         post("/users/heartbeat", sb.toString());
