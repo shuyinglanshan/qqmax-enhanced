@@ -2011,6 +2011,46 @@ public final class UiPatcher {
      * 这里 hook onMeasure 的 after，把补回垂直 padding，
      * 让 wrapper 实际占的高度包含 padding。
      */
+    /** 缓存：气泡主题是否启用（避免每次 measure 都走 Config 文件读取） */
+    private static volatile boolean sBubbleOn = false;
+    private static volatile long sBubbleOnAt = 0L;
+    /** 高度补偿缓存（dp→px 只算一次） */
+    private static volatile int sBubbleExtraH = -1;
+    /** onMeasure 补偿防重入标记 */
+    private static volatile boolean sInBubbleMeasure = false;
+    /** 布局修正缓存 key（widget.identityHash@loc） */
+    private static volatile String sLayoutDone = "";
+
+    private static boolean bubbleOnFast() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - sBubbleOnAt < 2000L) {
+            return sBubbleOn;
+        }
+        try {
+            android.content.Context ctx =
+                    com.tencent.qqlitepro.cache.MsgCache.appContext();
+            sBubbleOn = ctx != null && !com.tencent.qqlitepro.bubble.BubbleTheme
+                    .getActiveId(ctx).isEmpty();
+        } catch (Throwable t) {
+            sBubbleOn = false;
+        }
+        sBubbleOnAt = now;
+        return sBubbleOn;
+    }
+
+    private static int bubbleExtraH() {
+        if (sBubbleExtraH < 0) {
+            try {
+                android.content.Context ctx =
+                        com.tencent.qqlitepro.cache.MsgCache.appContext();
+                sBubbleExtraH = ctx != null ? dp2(ctx, 10) : 0;
+            } catch (Throwable t) {
+                sBubbleExtraH = 0;
+            }
+        }
+        return sBubbleExtraH;
+    }
+
     private static void hookBubbleMeasure(java.lang.ClassLoader cl) {
         try {
             java.lang.Class<?> cls = java.lang.Class.forName(
@@ -2020,33 +2060,43 @@ public final class UiPatcher {
                     new de.robv.android.xposed.XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
+                            /* 极致短路：主题没开直接返回（2s 缓存，无 IO） */
+                            if (!bubbleOnFast()) {
+                                return;
+                            }
                             try {
+                                /*
+                                 * 只补偿文字气泡容器（WatchTextGroupWidget）。
+                                 * 基类 AIOCellGroupWidget 的 measure 会命中所有
+                                 * cell 类型（图/视频/语音…），全补会翻倍 measure 开销。
+                                 */
                                 Object self = param.thisObject;
-                                if (!(self instanceof android.view.View)) {
+                                if (self == null || !self.getClass().getName()
+                                        .endsWith("WatchTextGroupWidget")) {
                                     return;
                                 }
                                 android.view.View v = (android.view.View) self;
-                                /* 只处理启用了气泡主题的 */
-                                android.content.Context ctx =
-                                        com.tencent.qqlitepro.cache.MsgCache.appContext();
-                                if (ctx == null || com.tencent.qqlitepro.bubble.BubbleTheme
-                                        .getActiveId(ctx).isEmpty()) {
+                                /* 防重入：同一帧内不重复 measure */
+                                if (sInBubbleMeasure) {
                                     return;
                                 }
-                                /* 与 applyBubbleLayout 的 padding 对应：
-                                 * 顶部 0、底部 8dp，再给昵称区 2dp 余量 */
-                                int extra = dp2(ctx, 10);
+                                int extra = bubbleExtraH();
                                 int oldH = v.getMeasuredHeight();
-                                if (oldH <= 0) {
+                                if (oldH <= 0 || extra <= 0) {
                                     return;
                                 }
-                                v.measure(
-                                        android.view.View.MeasureSpec.makeMeasureSpec(
-                                                v.getMeasuredWidth(),
-                                                android.view.View.MeasureSpec.EXACTLY),
-                                        android.view.View.MeasureSpec.makeMeasureSpec(
-                                                oldH + extra,
-                                                android.view.View.MeasureSpec.EXACTLY));
+                                sInBubbleMeasure = true;
+                                try {
+                                    v.measure(
+                                            android.view.View.MeasureSpec.makeMeasureSpec(
+                                                    v.getMeasuredWidth(),
+                                                    android.view.View.MeasureSpec.EXACTLY),
+                                            android.view.View.MeasureSpec.makeMeasureSpec(
+                                                    oldH + extra,
+                                                    android.view.View.MeasureSpec.EXACTLY));
+                                } finally {
+                                    sInBubbleMeasure = false;
+                                }
                             } catch (Throwable ignored) {
                             }
                         }
@@ -2104,6 +2154,10 @@ public final class UiPatcher {
         return new de.robv.android.xposed.XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
+                /* 极致短路：主题没开直接返回（2s 缓存，零 IO） */
+                if (!bubbleOnFast()) {
+                    return;
+                }
                 try {
                     /*
                      * 挂在两条 bind 路径上（d / i_0），
@@ -2121,6 +2175,8 @@ public final class UiPatcher {
                      * WatchPicGroupWidget 等（内容本身就是一张圆角图），
                      * 如果再套一层气泡背景，会出现"图外面还有一圈黄泡"。
                      * 只对 WatchTextGroupWidget（文字气泡容器）生效。
+                     *
+                     * 类名比较用 == 缓存的 endsWith 前缀判断（无字符串拼接）。
                      */
                     String wn = widget.getClass().getName();
                     if (!wn.endsWith("WatchTextGroupWidget")) {
@@ -2129,11 +2185,6 @@ public final class UiPatcher {
                     android.content.Context ctx =
                             com.tencent.qqlitepro.cache.MsgCache.appContext();
                     if (ctx == null) {
-                        return;
-                    }
-                    /* 主题未启用 → 保持宿主原样 */
-                    if (com.tencent.qqlitepro.bubble.BubbleTheme
-                            .getActiveId(ctx).isEmpty()) {
                         return;
                     }
                     /* 取 wrapper（背景就设在这个 ViewGroup 上） */
@@ -2207,19 +2258,33 @@ public final class UiPatcher {
                     if (d == null) {
                         return;
                     }
-                    /* 诊断：确认方向判断是否正确（上线前移除） */
-                    com.tencent.qqlitepro.util.Log.i("气泡: loc=" + loc
-                            + " widget=" + widget.getClass().getSimpleName());
                     wrapper.setBackground(d);
                     /*
-                     * ===== 三项布局修正 =====
-                     * 1) wrapper padding：九宫格气泡有自己的"安全区"
-                     *    （文字不能画到圆角/尖角上），给四周留 padding。
-                     * 2) 昵称单行 + ellipsize：长昵称换行会侵入下方气泡。
-                     * 3) 内容最小宽度：保证文字不会"挤到气泡外"。
+                     * ===== 布局修正（按 widget 实例缓存，避免每帧反射）=====
+                     * padding / 昵称单行 / maxWidth 都是"设置一次即可"的属性。
+                     * RV 会复用 widget，复用时方向可能变化，
+                     * 所以按 (loc@widgetHash) 缓存，key 相同就跳过反射。
                      */
-                    applyBubbleLayout(ctx, widget, wrapper, loc);
-                    /* 文字颜色（拿到 contentWidget 才设置） */
+                    String layoutKey = loc + "@" + System.identityHashCode(widget);
+                    if (!sLayoutDone.equals(layoutKey)) {
+                        applyBubbleLayout(ctx, widget, wrapper, loc);
+                        try {
+                            Object cw = de.robv.android.xposed.XposedHelpers
+                                    .callMethod(widget, "getContentWidget", new Object[0]);
+                            if (cw instanceof android.widget.TextView) {
+                                android.widget.TextView tv = (android.widget.TextView) cw;
+                                int screenW = ctx.getResources()
+                                        .getDisplayMetrics().widthPixels;
+                                int avail = screenW - dp2(ctx, 44) - dp2(ctx, 16);
+                                if (avail > 0) {
+                                    tv.setMaxWidth(avail);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        sLayoutDone = layoutKey;
+                    }
+                    /* 文字颜色（每帧都要设，成本低） */
                     try {
                         Object cw = de.robv.android.xposed.XposedHelpers
                                 .callMethod(widget, "getContentWidget", new Object[0]);
@@ -2229,27 +2294,6 @@ public final class UiPatcher {
                                     .getTextColor(ctx);
                             if (tc != 0) {
                                 tv.setTextColor(tc);
-                            }
-                            /*
-                             * 防止文字横向溢出气泡：
-                             * contentWidget 的 maxWidth 是宿主设的 900
-                             * （ViewUtils.a.b(900)，px 单位），小屏上超过可用宽度。
-                             * 这里按「屏宽 - 头像区 - wrapper padding」重新限制。
-                             *
-                             * ★ 不能动 LayoutParams ★
-                             * AIOCellGroupWidget 是 FrameLayout，
-                             * 其子 view 的 LayoutParams 必须是 FrameLayout.LayoutParams；
-                             * 换成别的类型会在 onMeasure 里 ClassCastException
-                             * （实测崩溃：LinearLayout$LayoutParams → FrameLayout$LayoutParams）。
-                             * 只调 maxWidth，由宿主自己的 measure 逻辑处理宽度。
-                             */
-                            int screenW = ctx.getResources()
-                                    .getDisplayMetrics().widthPixels;
-                            int avail = screenW
-                                    - dp2(ctx, 44)     /* 头像 + 边距 */
-                                    - dp2(ctx, 16);    /* wrapper 左右 padding 合计 */
-                            if (avail > 0) {
-                                tv.setMaxWidth(avail);
                             }
                         }
                     } catch (Throwable ignored) {
