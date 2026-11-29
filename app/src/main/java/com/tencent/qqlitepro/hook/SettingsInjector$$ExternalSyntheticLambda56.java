@@ -11,6 +11,6 @@ public final /* synthetic */ class SettingsInjector$$ExternalSyntheticLambda56 i
 
     @Override // java.lang.Runnable
     public final void run() {
-        this.f$0.selectAll();
+        this.f$0.selectAllText();
     }
 }
