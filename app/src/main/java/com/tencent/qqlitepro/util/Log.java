@@ -49,14 +49,97 @@ public final class Log {
 
     public static void w(java.lang.String str) {
         xlog("  W " + str);
+        recordSuspicious(str);
     }
 
     public static void e(java.lang.String str) {
         xlog("  E " + str);
+        recordSuspicious(str);
     }
 
     public static void e(java.lang.String str, java.lang.Throwable th) {
         xlog("  E " + str + "  cause=" + th);
+        recordThrowable(str, th);
+    }
+
+    /**
+     * 把「带异常信息」的 warn/error 同步一份进 crash.log。
+     *
+     * 背景（用户反馈"crash.log 只有启动日志"）：
+     *   模块内部大量异常都是被 catch 住后只调 Log.w("xxx 失败 " + t)，
+     *   这些只写进 qqmax_YYYYMMDD.log，crash.log 里一条都没有。
+     *   而反馈上报 / 用户排查主要看 crash.log，于是看起来"崩溃日志不工作"。
+     *
+     * 这里做两件事：
+     *   1) 从文本里判断是否像异常（含 Exception/Error/失败 等关键字）
+     *   2) 命中就交给 CrashLog.record 写一条带调用位置的记录（内部有时间窗去重）
+     *
+     * 刻意排除高频噪音（"未找到 / 不可用 / 跳过"这类）以免刷屏。
+     */
+    private static void recordSuspicious(java.lang.String str) {
+        try {
+            if (str == null || str.isEmpty()) {
+                return;
+            }
+            /* 只处理疑似异常，避免把普通日志全塞进 crash.log */
+            if (!looksLikeFailure(str)) {
+                return;
+            }
+            com.tencent.qqlitepro.util.CrashLog.recordText(
+                    "W/" + prefixOf(str), str);
+        } catch (java.lang.Throwable ignored) {
+        }
+    }
+
+    private static void recordThrowable(java.lang.String str, java.lang.Throwable th) {
+        try {
+            if (th == null) {
+                /* 没有堆栈也给一条文本记录，别丢 */
+                com.tencent.qqlitepro.util.CrashLog.recordText(
+                        "E/" + prefixOf(str), str);
+                return;
+            }
+            com.tencent.qqlitepro.util.CrashLog.record(
+                    "E/" + prefixOf(str) + " | " + str, th);
+        } catch (java.lang.Throwable ignored) {
+        }
+    }
+
+    /** 判断日志文本是否像一次失败/异常 */
+    private static boolean looksLikeFailure(java.lang.String s) {
+        try {
+            if (s.contains("Exception") || s.contains("Error")
+                    || s.contains("失败") || s.contains("异常")
+                    || s.contains("崩溃") || s.contains("VerifyError")) {
+                /* 这些是"预期内的能力缺失"，不必进 crash.log */
+                if (s.contains("未找到") || s.contains("不可用")
+                        || s.contains("跳过") || s.contains("已关闭")
+                        || s.contains("已停用") || s.contains("不支持")
+                        || s.contains("未就绪") || s.contains("未安装")) {
+                    return false;
+                }
+                return true;
+            }
+        } catch (java.lang.Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 取日志前缀做场景名（最长 40 字符，去掉冒号后的细节） */
+    private static java.lang.String prefixOf(java.lang.String s) {
+        try {
+            if (s == null) {
+                return "?";
+            }
+            int i = s.indexOf(':');
+            java.lang.String head = i > 0 ? s.substring(0, i) : s;
+            if (head.length() > 40) {
+                head = head.substring(0, 40);
+            }
+            return head.trim();
+        } catch (java.lang.Throwable ignored) {
+            return "?";
+        }
     }
 
     public static void dumpMethod(java.lang.Object obj, java.lang.String str) {
