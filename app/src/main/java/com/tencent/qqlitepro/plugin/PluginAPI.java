@@ -104,6 +104,222 @@ public class PluginAPI {
         com.tencent.qqlitepro.plugin.PluginEngine.registerFeatureHook(this.p, str, str2, str3);
     }
 
+    /* ============ Hook 增强（可改参数/返回值） ============ */
+
+    /**
+     * 注册 hook（before 阶段，可修改方法参数）。
+     * JS 函数收到上下文 JSON，返回 null 表示不改；
+     * 返回 {"args":[...]} 可替换参数，返回 {"skip":true} 可拦截原方法。
+     */
+    public void hookBefore(java.lang.String cls, java.lang.String method,
+                           java.lang.String fn) {
+        if (cls == null || method == null || fn == null) {
+            return;
+        }
+        com.tencent.qqlitepro.plugin.PluginEngine.registerFeatureHook(this.p, cls, method, fn, 0);
+        log("已注册 hookBefore: " + cls + "." + method + " -> " + fn);
+    }
+
+    /**
+     * 注册 hook（after 阶段，可修改返回值）。
+     * JS 返回 {"result": ...} 可替换返回值。
+     */
+    public void hookAfter(java.lang.String cls, java.lang.String method,
+                          java.lang.String fn) {
+        if (cls == null || method == null || fn == null) {
+            return;
+        }
+        com.tencent.qqlitepro.plugin.PluginEngine.registerFeatureHook(this.p, cls, method, fn, 1);
+        log("已注册 hookAfter: " + cls + "." + method + " -> " + fn);
+    }
+
+    /** 注册 hook（before + after 都回调） */
+    public void hookBoth(java.lang.String cls, java.lang.String method,
+                         java.lang.String fn) {
+        if (cls == null || method == null || fn == null) {
+            return;
+        }
+        com.tencent.qqlitepro.plugin.PluginEngine.registerFeatureHook(this.p, cls, method, fn, 2);
+        log("已注册 hookBoth: " + cls + "." + method + " -> " + fn);
+    }
+
+    /** 反射调用任意宿主方法（只读，返回 toString） */
+    public java.lang.String callStatic(java.lang.String cls, java.lang.String method,
+                                       java.lang.String argsJson) {
+        return com.tencent.qqlitepro.plugin.PluginEngine.callStatic(cls, method, argsJson);
+    }
+
+    /** 读取/写入任意宿主静态字段 */
+    public java.lang.String getStaticField(java.lang.String cls, java.lang.String field) {
+        return com.tencent.qqlitepro.plugin.PluginEngine.getStaticField(cls, field);
+    }
+
+    public boolean setStaticField(java.lang.String cls, java.lang.String field,
+                                  java.lang.String value) {
+        return com.tencent.qqlitepro.plugin.PluginEngine.setStaticField(cls, field, value);
+    }
+
+    /** 判断宿主类/方法是否存在（写 hook 前先探测） */
+    public boolean classExists(java.lang.String cls) {
+        return com.tencent.qqlitepro.plugin.PluginEngine.classExists(cls);
+    }
+
+    public java.lang.String listMethods(java.lang.String cls) {
+        return com.tencent.qqlitepro.plugin.PluginEngine.listMethods(cls);
+    }
+
+    /* ==================== 临时会话（数据接口） ==================== */
+    /*
+     * 模块本身已不再渲染临时会话卡片（见 ChatCardInjector 类注释），
+     * 只保留数据获取能力。插件通过下面这组方法拿到数据，
+     * 自行决定怎么展示（可以 hook 列表、弹窗、侧边栏等任意形式）。
+     */
+
+    /**
+     * 取临时会话快照（JSON 数组，按时间倒序）。
+     *
+     * 每项：{"uid","nick","preview","unread","msgTime"}
+     */
+    public java.lang.String tempChatSnapshotJson() {
+        try {
+            java.util.List<Object[]> snap =
+                    com.tencent.qqlitepro.http.QqKernel.tempChatSnapshot();
+            org.json.JSONArray arr = new org.json.JSONArray();
+            if (snap != null) {
+                for (Object[] one : snap) {
+                    if (one == null) {
+                        continue;
+                    }
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("uid", one[0] == null ? "" : String.valueOf(one[0]));
+                    o.put("nick", one[1] == null ? "" : String.valueOf(one[1]));
+                    o.put("preview", one[2] == null ? "" : String.valueOf(one[2]));
+                    o.put("unread", one[3] instanceof Number
+                            ? ((Number) one[3]).intValue() : 0);
+                    o.put("msgTime", one.length > 4 && one[4] instanceof Number
+                            ? ((Number) one[4]).longValue() : 0L);
+                    arr.put(o);
+                }
+            }
+            return arr.toString();
+        } catch (Throwable t) {
+            log("tempChatSnapshotJson 失败: " + t);
+            return "[]";
+        }
+    }
+
+    /** 临时会话总数 */
+    public int tempChatCount() {
+        try {
+            return com.tencent.qqlitepro.http.QqKernel.tempChatCount();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 临时会话未读总数 */
+    public int tempChatTotalUnread() {
+        try {
+            return com.tencent.qqlitepro.http.QqKernel.tempChatTotalUnread();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 取某个临时会话的未读数 */
+    public int tempChatUnread(java.lang.String peerUid) {
+        try {
+            return com.tencent.qqlitepro.http.QqKernel.tempChatUnread(peerUid);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 清掉某个临时会话的未读 */
+    public void tempChatMarkRead(java.lang.String peerUid) {
+        try {
+            com.tencent.qqlitepro.http.QqKernel.markTempChatRead(peerUid);
+        } catch (Throwable t) {
+            log("tempChatMarkRead 失败: " + t);
+        }
+    }
+
+    /**
+     * 构造一条宿主可直接渲染的会话 item（RecentContactChatItem）。
+     *
+     * 返回 item 的 hashCode 字符串（JS 侧作为不透明句柄）；
+     * 构造失败返回空串。句柄可通过 tempChatItemFor(uid) 反复取得，
+     * 同一个 uid 每次都会新建实例，可安全放进列表。
+     */
+    public java.lang.String tempChatBuildItem(java.lang.String peerUid) {
+        try {
+            Object item = com.tencent.qqlitepro.http.QqKernel.tempChatItemFor(peerUid);
+            return item == null ? "" : String.valueOf(System.identityHashCode(item));
+        } catch (Throwable t) {
+            log("tempChatBuildItem 失败: " + t);
+            return "";
+        }
+    }
+
+    /** 手动登记一个临时会话（一般由收消息 hook 自动完成，这里供插件补录） */
+    public void tempChatRegister(java.lang.String peerUid, long uin, java.lang.String nick) {
+        try {
+            com.tencent.qqlitepro.http.QqKernel.registerTempChatPublic(peerUid, uin, nick);
+        } catch (Throwable t) {
+            log("tempChatRegister 失败: " + t);
+        }
+    }
+
+    /** 删除某个临时会话登记 */
+    public void tempChatForget(java.lang.String peerUid) {
+        try {
+            com.tencent.qqlitepro.http.QqKernel.forgetTempChat(peerUid);
+        } catch (Throwable t) {
+            log("tempChatForget 失败: " + t);
+        }
+    }
+
+    /** 打开某个临时会话（内部自动取前台 Activity 作为 Context） */
+    public boolean tempChatOpen(java.lang.String peerUid) {
+        try {
+            android.app.Activity a =
+                    com.tencent.qqlitepro.hook.ChatCardInjector.anyActivityPublic();
+            if (a == null) {
+                log("tempChatOpen: 取不到前台 Activity");
+                return false;
+            }
+            return com.tencent.qqlitepro.http.QqKernel
+                    .openTempChatSession(a, peerUid);
+        } catch (Throwable t) {
+            log("tempChatOpen 失败: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 取主会话列表的 RecyclerView。
+     * 供插件做视觉叠加（不要修改它的 adapter / currentList）。
+     */
+    public android.view.ViewGroup mainChatList() {
+        try {
+            Object rv = com.tencent.qqlitepro.hook.ChatCardInjector.mainRecyclerView();
+            if (rv instanceof android.view.ViewGroup) {
+                return (android.view.ViewGroup) rv;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 取前台 Activity（插件需要 Context 时用） */
+    public android.app.Activity foregroundActivity() {
+        try {
+            return com.tencent.qqlitepro.hook.ChatCardInjector.anyActivityPublic();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public void onMessage(java.lang.String str) {
         if (str == null || str.isEmpty()) {
             return;
@@ -1160,5 +1376,52 @@ public class PluginAPI {
         } catch (java.lang.Throwable th) {
             com.tencent.qqlitepro.plugin.PluginEngine.appendLog("[settings] 写设置失败: " + th);
         }
+    }
+    /* ==================== 内置接口增强（v1.2.3） ==================== */
+
+    /** 当前毫秒时间戳 */
+    public long now() {
+        return java.lang.System.currentTimeMillis();
+    }
+
+    /** 插件专属 KV 存储（按插件名隔离） */
+    public void kvPut(String key, String value) {
+        try {
+            getKvStore().edit().putString(kvKey(key), value == null ? "" : value).apply();
+        } catch (Throwable t) {
+            log("kvPut 异常: " + t);
+        }
+    }
+
+    public String kvGet(String key) {
+        return kvGet(key, "");
+    }
+
+    public String kvGet(String key, String def) {
+        try {
+            return getKvStore().getString(kvKey(key), def);
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    public void kvDel(String key) {
+        try {
+            getKvStore().edit().remove(kvKey(key)).apply();
+        } catch (Throwable t) {
+            log("kvDel 异常: " + t);
+        }
+    }
+
+    private android.content.SharedPreferences getKvStore() {
+        android.content.Context c = com.tencent.qqlitepro.util.Ctx.get();
+        if (c == null) {
+            throw new IllegalStateException("app ctx not ready");
+        }
+        return c.getSharedPreferences("qqmax_plugin_kv_" + this.p.name, 0);
+    }
+
+    private String kvKey(String key) {
+        return this.p.name + "_" + (key == null ? "" : key);
     }
 }
