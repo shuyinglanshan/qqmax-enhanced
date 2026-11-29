@@ -395,6 +395,8 @@ public final class BubbleStorePage {
         public final File thumb;
         /** true = QQ气泡素材全集包（含 index.csv，可批量导入） */
         public boolean masterPack;
+        /** zip 内缩略图条目名（zip 时可用） */
+        public String zipThumb;
 
         ScanItem(String name, File source, boolean isZip, File bgDir, File thumb) {
             this.name = name;
@@ -402,6 +404,85 @@ public final class BubbleStorePage {
             this.isZip = isZip;
             this.bgDir = bgDir;
             this.thumb = thumb;
+        }
+    }
+
+    /**
+     * 在 zip 里找缩略图条目。
+     * 优先级：chat_bubble_thumbnail > preview > 主背景图。
+     */
+    private static String findZipThumb(File zip) {
+        java.util.zip.ZipFile zf = null;
+        try {
+            zf = new java.util.zip.ZipFile(zip);
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+            String bg = null;
+            while (en.hasMoreElements()) {
+                java.util.zip.ZipEntry e = en.nextElement();
+                if (e.isDirectory()) continue;
+                String n = e.getName();
+                if (n == null) continue;
+                String lower = n.toLowerCase(java.util.Locale.US);
+                String base = lower.substring(lower.lastIndexOf('/') + 1);
+                if (base.startsWith("chat_bubble_thumbnail")) {
+                    return n;
+                }
+                if (base.startsWith("preview")) {
+                    return n;
+                }
+                if (bg == null && (base.startsWith("aio_user_bg")
+                        || base.equals("bg") || base.equals("guest"))) {
+                    bg = n;
+                }
+            }
+            return bg;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            try { if (zf != null) zf.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 直接从 zip 条目解码 Bitmap（不落盘） */
+    private static Bitmap decodeZipBitmap(File zip, String entryName) {
+        java.util.zip.ZipFile zf = null;
+        java.io.InputStream is = null;
+        try {
+            zf = new java.util.zip.ZipFile(zip);
+            java.util.zip.ZipEntry e = zf.getEntry(entryName);
+            if (e == null) return null;
+            is = zf.getInputStream(e);
+            byte[] data = readStreamBytes(is, 4 * 1024 * 1024);
+            if (data == null || data.length == 0) return null;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            int scale = 1;
+            int max = Math.max(o.outWidth, o.outHeight);
+            while (max / scale > 120) scale *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = scale;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            try { if (is != null) is.close(); } catch (Throwable ignored) {}
+            try { if (zf != null) zf.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static byte[] readStreamBytes(java.io.InputStream is, int max) {
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+                if (bos.size() > max) break;
+            }
+            return bos.toByteArray();
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -437,6 +518,7 @@ public final class BubbleStorePage {
                 boolean master = BubbleTheme.looksLikeMasterPack(f);
                 ScanItem it = new ScanItem(name, f, true, null, null);
                 it.masterPack = master;
+                it.zipThumb = findZipThumb(f);
                 out.add(it);
                 continue;
             }
@@ -512,12 +594,14 @@ public final class BubbleStorePage {
         lp.topMargin = dp(ctx, 5);
         row.setLayoutParams(lp);
 
-        /* 缩略图（目录素材才有） */
+        /* 缩略图：目录读文件；zip 直接从压缩包里解码（不落盘） */
         ImageView iv = new ImageView(ctx);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         Bitmap bm = null;
         if (it.thumb != null) {
             bm = decodeScaled(it.thumb.getAbsolutePath(), 120);
+        } else if (it.isZip && it.zipThumb != null) {
+            bm = decodeZipBitmap(it.source, it.zipThumb);
         }
         if (bm != null) {
             iv.setImageBitmap(bm);
@@ -733,18 +817,28 @@ public final class BubbleStorePage {
     private static View smallBtn(Context ctx, String text, int color, View.OnClickListener l) {
         TextView btn = new TextView(ctx);
         btn.setText(text);
-        btn.setTextSize(11f);
+        btn.setTextSize(10.5f);
         btn.setTextColor(-1);
         btn.setGravity(17);
         btn.setSingleLine(true);
-        btn.setMinHeight(dp(ctx, 30));
-        btn.setMinWidth(dp(ctx, 44));
+        btn.setIncludeFontPadding(false);
+        /*
+         * 修复「删除按钮文字溢出只显示一个字」：
+         * 旧实现 LayoutParams 高度固定 30dp + minWidth 44dp，
+         * "删除"两个 10.5sp 汉字（约 28px 文本 + 24px padding）
+         * 在 2.6 密度下需要 ~62px 宽，44px 装不下就裁成一字。
+         * 改为：高度 WRAP_CONTENT + 按文本自动宽度，仅保证触控高度。
+         */
+        int h = dp(ctx, 32);
+        int padH = dp(ctx, 9);
+        btn.setPadding(padH, 0, padH, 0);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
         bg.setCornerRadius(dp(ctx, 6));
         btn.setBackground(bg);
         btn.setOnClickListener(l);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(ctx, 30));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, h);
         lp.leftMargin = dp(ctx, 5);
         btn.setLayoutParams(lp);
         return btn;
