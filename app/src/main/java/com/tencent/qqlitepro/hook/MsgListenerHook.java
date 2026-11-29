@@ -45,20 +45,36 @@ public final class MsgListenerHook {
 
     private static java.lang.Class<?> scanLoaded(java.lang.ClassLoader classLoader, java.lang.String str) {
         try {
-            for (java.lang.Object obj : (java.lang.Object[]) de.robv.android.xposed.XposedBridge.class.getMethod("getLoadedClasses", new java.lang.Class[0]).invoke(null, new java.lang.Object[0])) {
-                java.lang.String strValueOf = java.lang.String.valueOf(obj);
-                if (strValueOf.contains(str) && strValueOf.contains("WatchAIOFetchService")) {
-                    try {
-                        java.lang.Class<?> cls = java.lang.Class.forName(strValueOf, false, classLoader);
-                        if (cls != null) {
-                            return cls;
-                        }
-                    } catch (java.lang.Throwable unused) {
-                        continue;
-                    }
+            java.lang.Object[] arr = (java.lang.Object[]) de.robv.android.xposed.XposedBridge
+                    .class.getMethod("getLoadedClasses", new java.lang.Class[0])
+                    .invoke(null, new java.lang.Object[0]);
+            if (arr == null || arr.length == 0) {
+                return null;
+            }
+            /*
+             * 性能修复（启动卡顿主因）：
+             *
+             * 原实现对每一个已加载类都做 Class.forName(str, false, cl)，
+             * 启动早期已加载类可达数千个，每次都触发一次类查找 ——
+             * 实测这一步要吃 9~10 秒，直接把宿主启动拖死。
+             *
+             * 现在：
+             *   1) getLoadedClasses() 返回的本身就是 Class 对象，
+             *      符合条件时**直接返回**，不再二次 forName
+             *   2) 只对名字做 contains 判断（极便宜）
+             */
+            for (java.lang.Object obj : arr) {
+                if (!(obj instanceof java.lang.Class)) {
+                    continue;
+                }
+                java.lang.Class<?> c = (java.lang.Class<?>) obj;
+                java.lang.String name = c.getName();
+                if (name != null && name.contains(str)
+                        && name.contains("WatchAIOFetchService")) {
+                    return c;   /* 直接用，不再 Class.forName */
                 }
             }
-        } catch (java.lang.Throwable unused2) {
+        } catch (java.lang.Throwable ignored) {
         }
         return null;
     }
@@ -119,6 +135,8 @@ public final class MsgListenerHook {
                 com.tencent.qqlitepro.util.Log.w("消息列表缓存异常: " + th);
             }
             com.tencent.qqlitepro.hook.MsgListenerHook.maybeReplyAll(methodHookParam, 0);
+            /* 收到新消息 → 让该会话能及时升到第一位（节流） */
+            com.tencent.qqlitepro.hook.MsgListenerHook.scheduleChatListRefreshThrottled();
         }
     }
 
@@ -148,6 +166,8 @@ public final class MsgListenerHook {
                 com.tencent.qqlitepro.util.Log.w("全局消息缓存异常: " + th);
             }
             com.tencent.qqlitepro.hook.MsgListenerHook.maybeReplyAll(methodHookParam, 0);
+            /* 全局接收入口同样触发（两个入口可能只走其一，节流保证不重复） */
+            com.tencent.qqlitepro.hook.MsgListenerHook.scheduleChatListRefreshThrottled();
         }
     }
 
@@ -255,6 +275,82 @@ public final class MsgListenerHook {
             } catch (java.lang.Throwable th) {
                 com.tencent.qqlitepro.util.Log.w("发送拦截处理异常: " + th);
             }
+            /*
+             * 发送后主动刷新会话列表。
+             *
+             * 需要这一步的原因（用户反馈的三个现象同源）：
+             *   "发送消息右滑退出后，该会话卡片还在原来位置显示几秒，
+             *    然后才跳到第一位；原位置卡片概率残留；此时滑动卡顿，
+             *    消息预览不对应"
+             *
+             * 卡片位置完全由我们的 insertPlan（按 msgTime 穿插）决定，
+             * 但宿主 notify 是它自己的节奏，往往要好几秒；
+             * 这段"宿主已更新数据、界面还没重排"的空窗期就是错位期。
+             *
+             * 这里在消息发出的瞬间、以及稍后几帧各补一次重排，
+             * 让界面立刻跟上，不再依赖宿主的 notify 时机。
+             */
+            scheduleChatListRefresh();
+        }
+    }
+
+    /** 发送消息后分几拍刷新会话列表（覆盖宿主 diff 更新的几个阶段） */
+    private static void scheduleChatListRefresh() {
+        try {
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            h.post(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        com.tencent.qqlitepro.hook.ChatCardInjector.refreshChatList();
+                    } catch (java.lang.Throwable ignored) {
+                    }
+                }
+            });
+            h.postDelayed(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        com.tencent.qqlitepro.hook.ChatCardInjector.refreshChatList();
+                    } catch (java.lang.Throwable ignored) {
+                    }
+                }
+            }, 350L);
+        } catch (java.lang.Throwable ignored) {
+        }
+    }
+
+    /** 接收消息刷新的节流时间戳 */
+    private static volatile long sLastRecvRefreshAt = 0L;
+    private static final long RECV_REFRESH_MIN_MS = 400L;
+
+    /**
+     * 收到新消息后刷新会话列表（节流版）。
+     *
+     * 解决"其他会话来新消息后无法升到第一位"：
+     * 插入顺序由 msgTime 决定，宿主自己 notify 的时机不可控，
+     * 这里收到消息就主动触发一次重排，让该会话立即归位。
+     * 群聊刷屏时 400ms 节流一次，不会造成频繁 notifyDataSetChanged。
+     */
+    static void scheduleChatListRefreshThrottled() {
+        try {
+            long now = System.currentTimeMillis();
+            if (now - sLastRecvRefreshAt < RECV_REFRESH_MIN_MS) {
+                return;
+            }
+            sLastRecvRefreshAt = now;
+            android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            /* 略延迟：等宿主把新 msgTime 写进列表后再重排，否则算出来还是旧顺序 */
+            h.postDelayed(new java.lang.Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        com.tencent.qqlitepro.hook.ChatCardInjector.refreshChatList();
+                    } catch (java.lang.Throwable ignored) {
+                    }
+                }
+            }, 120L);
+        } catch (java.lang.Throwable ignored) {
         }
     }
 
@@ -330,8 +426,18 @@ public final class MsgListenerHook {
                     || str == null || str.isEmpty()) {
                 return;
             }
-            /* 白名单判定：空白名单=全部会话；否则只有名单内会话才追加 */
-            if (!com.tencent.qqlitepro.util.Config.catgirlPeerAllowed(contextAppContext, peerUid)) {
+            /*
+             * 单个自定义后缀 + 一个白名单。
+             *
+             * 语义（与设置页一致）：
+             *   - 白名单为空  → 所有会话都加后缀
+             *   - 白名单非空  → 只有名单内的会话才加后缀
+             *
+             * 上一轮误加了"多规则表"分支，但设置页只写单后缀/单白名单，
+             * 那个表永远是空的，结果白名单形同虚设。
+             */
+            if (!com.tencent.qqlitepro.util.Config.catgirlPeerAllowed(
+                    contextAppContext, peerUid)) {
                 return;
             }
             strCatgirlSuffix = com.tencent.qqlitepro.util.Config.catgirlSuffix(contextAppContext);
@@ -399,13 +505,31 @@ public final class MsgListenerHook {
                         while (it.hasNext()) {
                             java.lang.String strIdString = idString(it.next());
                             if (strIdString != null) {
-                                if (msgCache.isSelfMessage(strIdString)) {
-                                    com.tencent.qqlitepro.util.Log.i("删除/撤回跳过自身消息(不描边): msgId=" + strIdString);
-                                } else {
-                                    msgCache.markRecalled(strIdString);
-                                    com.tencent.qqlitepro.util.Log.i("捕获撤回/删除: msgId=" + strIdString + " peer=" + str2);
-                                    i2 = 1;
+                                /*
+                                 * ===== 修复「撤回自身发送消息时描边异常」=====
+                                 *
+                                 * 旧实现：自身消息直接跳过，不 markRecalled。
+                                 * 于是自己发的消息被撤回时：
+                                 *   - recalled 状态没打上
+                                 *   - 描边只能靠 isRecallRecord 的其它路径，时序不稳
+                                 *   - 表现为"有时框到头像、有时框不全"
+                                 *
+                                 * 而且 isSelfMessage() 依赖内存缓存，
+                                 * 自己刚发的消息可能还没缓存 → 判断失效 → 走错分支。
+                                 *
+                                 * 现在：**自身消息也正常标记 recalled**，
+                                 * 让描边逻辑与其他消息完全一致（只是颜色可区分）。
+                                 */
+                                msgCache.markRecalled(strIdString);
+                                boolean self = false;
+                                try {
+                                    self = msgCache.isSelfMessage(strIdString);
+                                } catch (Throwable ignored) {
                                 }
+                                com.tencent.qqlitepro.util.Log.i("捕获撤回/删除: msgId="
+                                        + strIdString + " peer=" + str2
+                                        + (self ? " (自身消息)" : ""));
+                                i2 = 1;
                             }
                         }
                     }
@@ -1129,7 +1253,9 @@ public final class MsgListenerHook {
 
     static /* synthetic */ void lambda$handleKeywordAi$1(java.lang.String str, java.lang.String str2, java.lang.String str3, java.lang.String str4, java.lang.String str5, java.lang.String str6, java.lang.String str7, boolean z, java.lang.String str8, int i, java.lang.String str9) {
         try {
-            java.lang.String strKeywordReply = com.tencent.qqlitepro.hook.AiSummaryHook.keywordReply(str, str2, str3, str4, str5);
+            java.lang.String strKeywordReply = com.tencent.qqlitepro.hook.AiSummaryHook.keywordReply(
+                    str, str2, str3, str4, str5,
+                    com.tencent.qqlitepro.util.Config.keywordAiMethod(appContext()));
             if (strKeywordReply != null && !strKeywordReply.trim().isEmpty()) {
                 if (str7 != null && !str7.isEmpty() && com.tencent.qqlitepro.http.QqKernel.isSelfTarget(str7)) {
                     str7 = null;
