@@ -97,8 +97,14 @@ public class MainActivity extends android.app.Activity {
         this.mHint = textViewTv;
         linearLayout.addView(textViewTv, lp());
         refreshStatus();
-        /* 刷新官方群门禁：立即重检官方群并注入（无需重启宿主） */
+        /* 刷新官方群门禁：仅当检测到"未加入"时显示（通过后注入由宿主端自动完成） */
+        boolean gatePassedNow = false;
+        try {
+            gatePassedNow = com.tencent.qqlitepro.MainHook.isGroupPassed();
+        } catch (Throwable ignored) {
+        }
         android.widget.TextView refreshGate = tv("刷新官方群门禁", 15.0f, -12878593, 17);
+        refreshGate.setVisibility(gatePassedNow ? android.view.View.GONE : android.view.View.VISIBLE);
         refreshGate.setGravity(17);
         refreshGate.setPadding(0, dp(8.0f), 0, dp(8.0f));
         android.graphics.drawable.GradientDrawable gateBg = new android.graphics.drawable.GradientDrawable();
@@ -125,7 +131,15 @@ public class MainActivity extends android.app.Activity {
         textViewTv2.setLineSpacing(0.0f, 1.3f);
         linearLayout.addView(textViewTv2, lp());
         android.widget.TextView textView = new android.widget.TextView(this);
-        textView.setText("\n版本:v1.2.3\n作者:疏影阑珊\n官方群聊:801524531\n\n");
+        /* 版本号从 BuildConfig 读取，避免硬编码失同步 */
+        String verStr;
+        try {
+            verStr = com.tencent.qqlitepro.BuildConfig.VERSION_NAME;
+        } catch (Throwable t) {
+            verStr = "?";
+        }
+        textView.setText("\n版本:v" + verStr
+                + "\n作者:疏影阑珊\n官方群聊:801524531\n\n");
         textView.setTextSize(sp(15.0f));
         textView.setTextColor(-1052689);
         textView.setGravity(17);
