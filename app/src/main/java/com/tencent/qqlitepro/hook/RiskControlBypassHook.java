@@ -9,11 +9,28 @@ public class RiskControlBypassHook {
 
     public static void patch(de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam loadPackageParam) {
         java.lang.ClassLoader classLoader = loadPackageParam.classLoader;
+        /* 分段计时：定位哪一个 hook 慢（File.exists 是全局类，首次 hook 很贵） */
+        long t;
+        t = java.lang.System.currentTimeMillis();
         hookRootDetection(classLoader);
+        com.tencent.qqlitepro.util.Log.i("[风控] root="
+                + (java.lang.System.currentTimeMillis() - t) + "ms");
+        t = java.lang.System.currentTimeMillis();
         hookDebugDetection(classLoader);
+        com.tencent.qqlitepro.util.Log.i("[风控] debug="
+                + (java.lang.System.currentTimeMillis() - t) + "ms");
+        t = java.lang.System.currentTimeMillis();
         hookEmulatorDetection(classLoader);
+        com.tencent.qqlitepro.util.Log.i("[风控] emulator="
+                + (java.lang.System.currentTimeMillis() - t) + "ms");
+        t = java.lang.System.currentTimeMillis();
         hookForcedLogout(classLoader);
+        com.tencent.qqlitepro.util.Log.i("[风控] logout="
+                + (java.lang.System.currentTimeMillis() - t) + "ms");
+        t = java.lang.System.currentTimeMillis();
         hookTuringRisk(classLoader);
+        com.tencent.qqlitepro.util.Log.i("[风控] turing="
+                + (java.lang.System.currentTimeMillis() - t) + "ms");
         com.tencent.qqlitepro.util.Log.i("[风控绕过] 所有反检测 hook 已注册");
     }
 
