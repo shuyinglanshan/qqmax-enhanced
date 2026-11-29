@@ -13,6 +13,6 @@ public final /* synthetic */ class SettingsInjector$$ExternalSyntheticLambda27 i
 
     @Override // java.lang.Runnable
     public final void run() {
-        com.tencent.qqlitepro.hook.SettingsInjector.lambda$pm_openWhitelistPicker$13(this.f$0, this.f$1);
+        com.tencent.qqlitepro.hook.SettingsInjector.lambda$pm_openBlacklistPicker$13(this.f$0, this.f$1);
     }
 }
