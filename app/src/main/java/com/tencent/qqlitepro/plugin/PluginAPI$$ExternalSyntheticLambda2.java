@@ -5,6 +5,6 @@ package com.tencent.qqlitepro.plugin;
 public final /* synthetic */ class PluginAPI$$ExternalSyntheticLambda2 implements java.lang.Runnable {
     @Override // java.lang.Runnable
     public final void run() {
-        com.tencent.qqlitepro.hook.SettingsInjector.pm_openWhitelistPicker();
+        com.tencent.qqlitepro.hook.SettingsInjector.pm_openBlacklistPicker();
     }
 }
