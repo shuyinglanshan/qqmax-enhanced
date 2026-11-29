@@ -203,9 +203,18 @@ public final class PluginEngine {
     }
 
     static void callFn(com.tencent.qqlitepro.plugin.PluginEngine.Plugin plugin, java.lang.String str, java.lang.String str2) {
+        callFnRet(plugin, str, str2);
+    }
+
+    /**
+     * 调用 JS 函数并返回其字符串结果。
+     * 插件 hook 通过返回值回写宿主（如返回 JSON 表示"改参数/改返回值"）。
+     */
+    static java.lang.String callFnRet(com.tencent.qqlitepro.plugin.PluginEngine.Plugin plugin,
+                                      java.lang.String str, java.lang.String str2) {
         org.mozilla.javascript.Context contextEnter = null;
         if (plugin == null || plugin.scope == null) {
-            return;
+            return null;
         }
         try {
             contextEnter = org.mozilla.javascript.Context.enter();
@@ -213,7 +222,17 @@ public final class PluginEngine {
                 contextEnter.setOptimizationLevel(-1);
                 java.lang.Object obj = plugin.scope.get(str, plugin.scope);
                 if (obj instanceof org.mozilla.javascript.Callable) {
-                    ((org.mozilla.javascript.Callable) obj).call(contextEnter, plugin.scope, plugin.scope, str2 == null ? new java.lang.Object[0] : new java.lang.Object[]{str2});
+                    java.lang.Object ret = ((org.mozilla.javascript.Callable) obj).call(
+                            contextEnter, plugin.scope, plugin.scope,
+                            str2 == null ? new java.lang.Object[0]
+                                    : new java.lang.Object[]{str2});
+                    if (ret != null) {
+                        try {
+                            return org.mozilla.javascript.Context.toString(ret);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    return null;
                 } else {
                     appendLog("[插件] 未找到函数 " + str + " (" + plugin.name + ")");
                 }
@@ -232,6 +251,7 @@ public final class PluginEngine {
             java.lang.Throwable thRethrow3 = th2;
             contextEnter = null;
         }
+        return null;
     }
 
     private static void applyHooks() {
@@ -282,8 +302,286 @@ public final class PluginEngine {
         }
 
         protected void beforeHookedMethod(de.robv.android.xposed.XC_MethodHook.MethodHookParam methodHookParam) {
-            com.tencent.qqlitepro.plugin.PluginEngine.callFn(this.val$p, this.val$f.hookFn, com.tencent.qqlitepro.plugin.PluginEngine.paramToJson(methodHookParam));
+            if (this.val$f.hookMode == 1) {
+                return;   /* after 模式：before 不执行 */
+            }
+            try {
+                java.lang.String ret = com.tencent.qqlitepro.plugin.PluginEngine.callFnRet(
+                        this.val$p, this.val$f.hookFn,
+                        com.tencent.qqlitepro.plugin.PluginEngine.paramToJson(methodHookParam));
+                com.tencent.qqlitepro.plugin.PluginEngine.applyHookResult(methodHookParam, ret, true);
+            } catch (Throwable ignored) {
+            }
         }
+
+        protected void afterHookedMethod(de.robv.android.xposed.XC_MethodHook.MethodHookParam methodHookParam) {
+            if (this.val$f.hookMode == 0) {
+                return;   /* before 模式：after 不执行 */
+            }
+            try {
+                java.lang.String ret = com.tencent.qqlitepro.plugin.PluginEngine.callFnRet(
+                        this.val$p, this.val$f.hookFn,
+                        com.tencent.qqlitepro.plugin.PluginEngine.resultToJson(methodHookParam));
+                com.tencent.qqlitepro.plugin.PluginEngine.applyHookResult(methodHookParam, ret, false);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /* ============ 通用反射工具（供插件直接操作宿主） ============ */
+
+    /** 宿主 ClassLoader */
+    static java.lang.ClassLoader hostCl() {
+        return sCl;
+    }
+
+    public static boolean classExists(java.lang.String cls) {
+        try {
+            if (cls == null || cls.isEmpty() || sCl == null) {
+                return false;
+            }
+            java.lang.Class.forName(cls, false, sCl);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 列出类的所有方法签名（写 hook 前探测用） */
+    public static java.lang.String listMethods(java.lang.String cls) {
+        try {
+            if (cls == null || cls.isEmpty() || sCl == null) {
+                return "[]";
+            }
+            java.lang.Class<?> c = java.lang.Class.forName(cls, false, sCl);
+            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+            for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                StringBuilder sb = new StringBuilder(m.getName()).append('(');
+                Class<?>[] ps = m.getParameterTypes();
+                for (int i = 0; i < ps.length; i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(ps[i].getSimpleName());
+                }
+                sb.append(')');
+                arr.add(sb.toString());
+            }
+            return arr.toString();
+        } catch (Throwable t) {
+            return "[]";
+        }
+    }
+
+    /** 调用宿主静态方法（argsJson 为 JSON 数组） */
+    public static java.lang.String callStatic(java.lang.String cls,
+                                              java.lang.String method,
+                                              java.lang.String argsJson) {
+        try {
+            if (cls == null || method == null || sCl == null) {
+                return "";
+            }
+            java.lang.Class<?> c = java.lang.Class.forName(cls, false, sCl);
+            Object[] args = new Object[0];
+            if (argsJson != null && !argsJson.trim().isEmpty()) {
+                com.google.gson.JsonArray arr =
+                        new com.google.gson.Gson().fromJson(argsJson,
+                                com.google.gson.JsonArray.class);
+                if (arr != null) {
+                    args = new Object[arr.size()];
+                    for (int i = 0; i < arr.size(); i++) {
+                        args[i] = gsonToObject(arr.get(i), null);
+                    }
+                }
+            }
+            for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                if (!m.getName().equals(method)) {
+                    continue;
+                }
+                if (m.getParameterTypes().length != args.length) {
+                    continue;
+                }
+                m.setAccessible(true);
+                Object r = m.invoke(null, args);
+                return r == null ? "" : java.lang.String.valueOf(r);
+            }
+            return "";
+        } catch (Throwable t) {
+            appendLog("[插件] callStatic 失败 " + cls + "." + method + " -> " + t);
+            return "";
+        }
+    }
+
+    public static java.lang.String getStaticField(java.lang.String cls,
+                                                  java.lang.String field) {
+        try {
+            if (cls == null || field == null || sCl == null) {
+                return "";
+            }
+            java.lang.reflect.Field f =
+                    java.lang.Class.forName(cls, false, sCl).getDeclaredField(field);
+            f.setAccessible(true);
+            Object v = f.get(null);
+            return v == null ? "" : java.lang.String.valueOf(v);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static boolean setStaticField(java.lang.String cls,
+                                         java.lang.String field,
+                                         java.lang.String value) {
+        try {
+            if (cls == null || field == null || sCl == null) {
+                return false;
+            }
+            java.lang.reflect.Field f =
+                    java.lang.Class.forName(cls, false, sCl).getDeclaredField(field);
+            f.setAccessible(true);
+            Class<?> t = f.getType();
+            if (t == String.class) {
+                f.set(null, value);
+            } else if (t == int.class || t == Integer.class) {
+                f.set(null, Integer.valueOf(value));
+            } else if (t == long.class || t == Long.class) {
+                f.set(null, Long.valueOf(value));
+            } else if (t == boolean.class || t == Boolean.class) {
+                f.set(null, Boolean.valueOf(value));
+            } else {
+                return false;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** after 阶段的上下文 JSON（含返回值） */
+    static java.lang.String resultToJson(de.robv.android.xposed.XC_MethodHook.MethodHookParam p) {
+        try {
+            com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+            o.addProperty("this", java.lang.String.valueOf(p.thisObject));
+            try {
+                o.add("args", new com.google.gson.Gson().toJsonTree(p.args));
+            } catch (Throwable ignored) {
+            }
+            try {
+                o.add("result", new com.google.gson.Gson().toJsonTree(p.getResult()));
+            } catch (Throwable ignored) {
+            }
+            o.addProperty("stage", "after");
+            return o.toString();
+        } catch (Throwable t) {
+            return "{}";
+        }
+    }
+
+    /**
+     * 把 JS 返回的 JSON 应用到宿主调用上。
+     *
+     * 支持字段（都可选）：
+     *   {"args":[新参数...]}      → 替换方法参数（before 有效）
+     *   {"result": <任意值>}      → 替换返回值（after 有效）
+     *   {"setResult": true}       → 强制返回 null（before 用于拦截）
+     *   {"skip": true}            → 同 setResult，拦截原方法
+     *
+     * 传空串 / null / 非 JSON 时不做任何修改。
+     */
+    static void applyHookResult(de.robv.android.xposed.XC_MethodHook.MethodHookParam p,
+                                java.lang.String json, boolean isBefore) {
+        if (json == null || json.trim().isEmpty()) {
+            return;
+        }
+        java.lang.String t = json.trim();
+        if (!t.startsWith("{")) {
+            return;
+        }
+        try {
+            com.google.gson.JsonObject o =
+                    new com.google.gson.Gson().fromJson(t, com.google.gson.JsonObject.class);
+            if (o == null) {
+                return;
+            }
+            /* 拦截原方法 */
+            boolean skip = false;
+            if (o.has("skip")) {
+                try { skip = o.get("skip").getAsBoolean(); } catch (Throwable ignored) {}
+            }
+            if (o.has("setResult")) {
+                try { skip = skip || o.get("setResult").getAsBoolean(); } catch (Throwable ignored) {}
+            }
+            if (skip && isBefore) {
+                p.setResult(null);
+                return;
+            }
+            /* 改参数（before） */
+            if (isBefore && o.has("args")) {
+                try {
+                    com.google.gson.JsonArray arr = o.getAsJsonArray("args");
+                    if (arr != null) {
+                        int n = arr.size();
+                        Object[] base = p.args == null ? new Object[0] : p.args;
+                        Object[] na = new Object[Math.max(n, base.length)];
+                        for (int i = 0; i < na.length; i++) {
+                            na[i] = i < n ? gsonToObject(arr.get(i), base[i])
+                                    : (i < base.length ? base[i] : null);
+                        }
+                        p.args = na;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            /* 改返回值（after） */
+            if (!isBefore && o.has("result")) {
+                try {
+                    p.setResult(gsonToObject(o.get("result"), p.getResult()));
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Gson 元素 → 尽量贴近原参数/返回值的 Java 类型 */
+    static Object gsonToObject(com.google.gson.JsonElement e, Object proto) {
+        try {
+            if (e == null || e.isJsonNull()) {
+                return null;
+            }
+            java.lang.String want = proto == null ? "" : proto.getClass().getName();
+            if (e.isJsonPrimitive()) {
+                com.google.gson.JsonPrimitive jp = e.getAsJsonPrimitive();
+                if (jp.isBoolean()) {
+                    return Boolean.valueOf(jp.getAsBoolean());
+                }
+                if (jp.isNumber()) {
+                    if ("java.lang.Integer".equals(want) || "int".equals(want)) {
+                        return Integer.valueOf(e.getAsInt());
+                    }
+                    if ("java.lang.Long".equals(want) || "long".equals(want)) {
+                        return Long.valueOf(e.getAsLong());
+                    }
+                    if ("java.lang.Float".equals(want)) {
+                        return Float.valueOf(e.getAsFloat());
+                    }
+                    if ("java.lang.Double".equals(want)) {
+                        return Double.valueOf(e.getAsDouble());
+                    }
+                    return e.getAsNumber();
+                }
+                return jp.getAsString();
+            }
+            if (e.isJsonObject() || e.isJsonArray()) {
+                /* 结构体：按原型类型尝试反序列化，失败则返回字符串 */
+                if (proto != null) {
+                    try {
+                        return new com.google.gson.Gson().fromJson(e, proto.getClass());
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return e.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static void detachHook(com.tencent.qqlitepro.plugin.PluginEngine.Feature feature) {
@@ -563,6 +861,8 @@ public final class PluginEngine {
         volatile java.lang.String hookFn;
         volatile java.util.Set<de.robv.android.xposed.XC_MethodHook.Unhook> hookHandle;
         volatile java.lang.String hookMethod;
+        /** hook 时机：0=before 1=after 2=both */
+        volatile int hookMode = 0;
         public final java.lang.String name;
         final com.tencent.qqlitepro.plugin.PluginEngine.Plugin plugin;
         volatile java.lang.String runFn;
@@ -624,17 +924,31 @@ public final class PluginEngine {
     }
 
     static void registerFeatureHook(com.tencent.qqlitepro.plugin.PluginEngine.Plugin plugin, java.lang.String str, java.lang.String str2, java.lang.String str3) {
-        java.lang.String str4 = str + "." + str2;
+        registerFeatureHook(plugin, str, str2, str3, 0);
+    }
+
+    /**
+     * 注册 hook。
+     *
+     * @param mode 0=before（可改参数）1=after（可改返回值）2=both
+     */
+    static void registerFeatureHook(com.tencent.qqlitepro.plugin.PluginEngine.Plugin plugin,
+                                    java.lang.String str, java.lang.String str2,
+                                    java.lang.String str3, int mode) {
+        java.lang.String str4 = (str + "." + str2) + "#" + mode;
         for (com.tencent.qqlitepro.plugin.PluginEngine.Feature feature : sFeatures) {
             if (feature.type == 1 && feature.plugin == plugin && feature.name.equals(str4)) {
                 feature.hookFn = str3;
+                feature.hookMode = mode;
                 return;
             }
         }
-        com.tencent.qqlitepro.plugin.PluginEngine.Feature feature2 = new com.tencent.qqlitepro.plugin.PluginEngine.Feature(plugin, str4, 1);
+        com.tencent.qqlitepro.plugin.PluginEngine.Feature feature2 =
+                new com.tencent.qqlitepro.plugin.PluginEngine.Feature(plugin, str4, 1);
         feature2.hookCls = str;
         feature2.hookMethod = str2;
         feature2.hookFn = str3;
+        feature2.hookMode = mode;
         sFeatures.add(feature2);
     }
 
