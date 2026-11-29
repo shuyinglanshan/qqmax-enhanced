@@ -1,32 +1,44 @@
-# QQMax增强模块
-适用于QQ Max_M2.5版本的增强模块，包含临时会话、QQ动态、自动回复、定时消息、防撤回、发送文件、HTTP服务、原生功能修复、QQ邮箱和插件系统等功能，旨在拓展手表QQ的功能，为用户带来更好的使用体验
+# QQMax 增强模块
 
-## 📖 模块使用教程
-支持环境：**LSPosed / EdXposed / LSPatch**
+Xposed 模块，宿主：QQ手表版（com.tencent.qqlite）
 
-### ✅ 已Root设备
-#### 方案一：LSPosed（推荐）
-1. Magisk 开启 Zygisk，刷入 `LSPosed‑Zygisk.zip`，重启设备
-2. 安装本模块APK，打开 LSPosed 管理器
-3. 在模块列表找到「QQMax增强模块」，勾选作用域：**QQMax**，保存设置
-4. 完全关闭并重启 QQMax，模块即可生效
+## 构建产物
 
-> 备选(LSP‑Riru)：使用Riru版本LSPosed，**不需要开启Zygisk**，其余操作一致。
+| 文件 | 说明 |
+|---|---|
+| QQMax-v1.2.4.apk | release 签名版 |
+| QQMax-v1.2.4-debug.apk | debug 版 |
 
-#### 方案二：EdXposed（旧方案，不推荐）
-> ⚠️ EdXposed已经停止维护，仅适合老旧ROM
-1. Magisk模块刷入 `Riru.zip`，重启
-2. 再刷入 `EdXposed.zip`，重启
-3. 安装 EdXposed Manager
-4. 安装本模块APK，管理器内勾选目标应用 QQMax
-5. 重启手机完成生效
+## 主要功能
 
----
+- 防撤回（强制阻止 / 原文还原）
+- 消息气泡主题（导入 .zip 九宫格气泡包，替换聊天背景）
+- 群精华消息（设置/取消/左滑查看，支持全部消息类型渲染）
+- 群聊分享（复制模板 / 调用宿主发送群邀请卡片）
+- 消息统计（近 N 天发言排行，带时间段模板复制）
+- 通知附件下载（全屏进度页）
+- 群公告全量显示（hook fetch/flatten/downloadImage）
+- 官方群门禁（加群免重启识别，确认记录 30 天有效）
+- 关键词回复 / 自动回复（支持 AI，GET/POST 可选）
+- AI 总结（自定义模型，GET/POST 可选）
+- QQ 动态定时点赞/评论
+- 本地 HTTP API
+- 插件系统（JS）
+- 邮箱收发
+- 内测资格申请
 
-### ✅ 无Root设备｜LSPatch
-> ⚠️ 注意：修补后**必须卸载原版QQMax**，不能共存
-1. 安装 LSPatch Manager
-2. 新建修补任务，选择原版 QQMax APK，注入模式选择【嵌入】
-3. 导入并勾选本增强模块
-4. 执行修补；修补完成，卸载设备上原来的QQMax，安装修补后的APK
-5. 直接启动修补版QQMax，模块自动生效
+## 气泡主题包格式
+
+放入 `/sdcard/QQMax增强/bubble/`：
+
+```
+主题.zip
+├── aio_user_bg_nor.9.png   （必需，128×112 九宫格）
+└── pack.json               （可选：{"name":"...","textColor":"0xFF..."}）
+```
+
+也支持已解包目录 / 素材包目录（一层嵌套自动识别）。
+
+## 官方群
+
+801524531
