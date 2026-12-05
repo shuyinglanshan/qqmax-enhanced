@@ -956,11 +956,16 @@ public final class SettingsInjector {
                 String emojiId = f.optString("emojiId", "");
                 long pkgId = f.optLong("emojiPackageId", 0L);
                 String key = f.optString("key", "");
+                /*
+                 * 腾讯表情 CDN（顺序：静态 PNG 最准，其次 GIF 动画，最后 key 兜底）。
+                 * 包 ID 需要转 16 进制小写。
+                 */
                 if (!emojiId.isEmpty() && pkgId > 0) {
+                    String hexPkg = Long.toHexString(pkgId);
                     urls.add("https://gxh.vip.qq.com/club/item/parcel/item/"
-                            + Long.toString(pkgId, 16) + "/" + emojiId + "/raw300.gif");
+                            + hexPkg + "/" + emojiId + "/300.png");
                     urls.add("https://gxh.vip.qq.com/club/item/parcel/item/"
-                            + Long.toString(pkgId, 16) + "/" + emojiId + "/300.png");
+                            + hexPkg + "/" + emojiId + "/raw300.gif");
                 }
                 if (!key.isEmpty()) {
                     urls.add("https://p.qpic.cn/qq_expression/" + key + "/0");
@@ -1220,6 +1225,32 @@ public final class SettingsInjector {
                     String v = arr.optString(i, "");
                     if (v.startsWith("http")) out.add(v);
                 }
+            }
+            /*
+             * ===== 修复「精华里的图片只显示占位，不显示真图」=====
+             *
+             * 实测服务端下发的 picElement 只有这几个字段：
+             *   md5HexStr / fileName / fileUuid / picType
+             * 完全没有 originImageUrl / sourcePath / thumbPath，
+             * 所以上面那圈 URL 收集拿到空列表 → 图片永远显示占位。
+             *
+             * 补救：用 fileUuid + md5 拼腾讯图片 CDN。
+             * 这些地址是 QQ 图片服务的公开形式，不需要鉴权：
+             *   群图   https://gchat.qpic.cn/gchatpic_new/0/0-0-<MD5上>/
+             *   通用   https://gchat.qpic.cn/qmeetpic/0/0-0-<MD5>/
+             * 先试最通用的形式，再试带 fileUuid 的形式。
+             */
+            /*
+             * 用 md5 拼 CDN（格式取自宿主自己的
+             * momoi.mod.qqpro.msg.PicElementKt.getImageUrlFromMd5，
+             * 逆向确认唯一正确形式 —— 多写 uuid 会 404）：
+             *
+             *   https://gchat.qpic.cn/gchatpic_new/0/0-0-<MD5大写>/0
+             */
+            String md5 = o.optString("md5HexStr", "");
+            if (md5 != null && md5.length() >= 32) {
+                String up = md5.toUpperCase(java.util.Locale.ROOT);
+                out.add("https://gchat.qpic.cn/gchatpic_new/0/0-0-" + up + "/0");
             }
         } catch (Throwable ignored) {
         }
@@ -1559,6 +1590,55 @@ public final class SettingsInjector {
             android.widget.EditText etDays = edit(context,
                     String.valueOf(com.tencent.qqlitepro.util.Config.groupStatDays(context)),
                     "统计天数（1-7，默认 7）", 1);
+            /*
+             * ===== 修复「输入超范围/负数也能统计」=====
+             *
+             * 原实现只在点「开始统计」时做 clamp，
+             * 但输入框本身接受任意字符（-99 / 999 / abc 都能敲进去），
+             * 用户看到自己输的值没被纠正，就以为真的按那个范围统计了。
+             *
+             * 现在：输入时就过滤成纯数字，并在失焦/回车时强制落到 1~7。
+             */
+            try {
+                etDays.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+                etDays.setKeyListener(android.text.method.DigitsKeyListener
+                        .getInstance("01234567"));
+                etDays.addTextChangedListener(new android.text.TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+                    }
+
+                    @Override
+                    public void onTextChanged(CharSequence s, int a, int b, int c) {
+                    }
+
+                    @Override
+                    public void afterTextChanged(android.text.Editable e) {
+                        try {
+                            String t = e == null ? "" : e.toString().trim();
+                            if (t.isEmpty()) return;
+                            int v;
+                            try {
+                                v = Integer.parseInt(t);
+                            } catch (Throwable ex) {
+                                e.clear();
+                                e.append("7");
+                                return;
+                            }
+                            if (v > 7) {
+                                e.clear();
+                                e.append("7");
+                            } else if (v < 1 && t.length() >= 1) {
+                                /* 0 或负数：直接纠正为 1 */
+                                e.clear();
+                                e.append("1");
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
             sStatDays = etDays;
             android.widget.LinearLayout daysCard = filledCard(context);
             daysCard.addView(text(context, "统计范围（天）", TITLE, 14.0f, 8388611), rootLp());
@@ -1606,10 +1686,21 @@ public final class SettingsInjector {
                 public void run() {
                     try {
                         int days = 7;
+                        String rawDays = "";
                         try {
-                            days = Integer.parseInt(sStatDays.getText().toString().trim());
-                        } catch (Throwable ignored) {}
+                            rawDays = sStatDays.getText().toString().trim();
+                            days = Integer.parseInt(rawDays);
+                        } catch (Throwable ignored) {
+                        }
                         final int fDays = Math.max(1, Math.min(7, days));
+                        /* 输入被自动纠正时给用户一个明确反馈，避免以为按原值统计 */
+                        if (!String.valueOf(fDays).equals(rawDays)) {
+                            try {
+                                sStatDays.setText(String.valueOf(fDays));
+                            } catch (Throwable ignored) {
+                            }
+                            toast(fCtx, "统计天数已调整为 " + fDays + " 天（范围 1-7）");
+                        }
                         com.tencent.qqlitepro.util.Config.setGroupStatDays(fCtx, fDays);
                         /* 需求：每次点击开始统计后，先清除已显示的结果 */
                         rankBox.removeAllViews();
@@ -4809,6 +4900,8 @@ public final class SettingsInjector {
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "QQ 动态", "定时点赞 / 评论动态 / 黑名单 / 日志", 15));
         addDivider(viewGroup);
+        /* 需求变更：QQ 邮箱不再占主菜单，改为基础设置里的开关 + 主界面置顶卡片。
+         * 卡片本身点击后进入 PAGE_MAIL（邮箱管理页）。 */
         /* 需求：消息气泡放在「QQ 动态」与「关于模块」之间 */
         viewGroup.addView(navRow(context, "消息气泡", "气泡商店 / 已下载 / 恢复默认", 79));
         addDivider(viewGroup);
@@ -4874,7 +4967,16 @@ public final class SettingsInjector {
 
     /* JADX INFO: Access modifiers changed from: private */
     public static void openPage(android.view.ViewGroup viewGroup, int i) {
+        /*
+         * 修复：原实现是
+         *     if (viewGroup == null) { }
+         * 空语句块，等于没判空，紧接着 sPageGroup = viewGroup 之后
+         * 调用 viewGroup.getContext() 就直接 NPE。
+         * 调用方确实存在传 null 的路径（缓存容器被回收 / 宿主重建后取不到 group）。
+         */
         if (viewGroup == null) {
+            com.tencent.qqlitepro.util.Log.w("openPage: viewGroup 为 null，忽略 page=" + i);
+            return;
         }
         sPageGroup = viewGroup;
         if (sCurrentPage == 20 && i != 20) {
@@ -5060,6 +5162,16 @@ public final class SettingsInjector {
         try {
             android.view.ViewGroup group = sPageGroup;
             if (group == null) {
+                return;
+            }
+            /*
+             * 保护：容器已脱离视图树时不再重绘（宿主已重建页面），
+             * 避免往失效容器里渲染导致的残留视图。
+             */
+            android.view.ViewParent vp = group.getParent();
+            if (!(vp instanceof android.view.ViewGroup)) {
+                com.tencent.qqlitepro.util.Log.i(
+                        "反馈页关闭: 缓存容器已脱离视图树，跳过重绘，交由宿主重建");
                 return;
             }
             final android.view.ViewGroup g = group;
@@ -5257,9 +5369,7 @@ public final class SettingsInjector {
                 com.tencent.qqlitepro.util.Config.groupToastEnabled(context),
                 new com.tencent.qqlitepro.hook.SettingsInjector.ToggleHandler(
                         com.tencent.qqlitepro.hook.SettingsInjector.ToggleHandler.KEY_GROUP_TOAST, context)));
-        // 门禁状态 + 刷新按钮：加入群后无需重启，点一下即可检测并注入
-        addGateStatusRow(context, viewGroup);
-        addDivider(viewGroup);
+        /* 官方群门禁已移除：不再显示状态行与「立即检测」按钮 */
         viewGroup.addView(section(context, "自定义后缀"));
         android.widget.CompoundButton[] compoundButtonArr = new android.widget.CompoundButton[1];
         viewGroup.addView(switchRowState(context, "自定义后缀", "开启后，在指定会话发送的文本消息末尾自动追加后缀（仅支持一个后缀）", com.tencent.qqlitepro.util.Config.catgirlEnabled(context), compoundButtonArr));
@@ -5333,7 +5443,11 @@ public final class SettingsInjector {
         viewGroup.addView(pickerModeRow(context, "模块自建弹层", "兼容回退，列表异常时可切换", !zNativePickerEnabled, false));
         addDivider(viewGroup);
         viewGroup.addView(section(context, "QQ邮箱"));
-        viewGroup.addView(switchRow(context, "QQ邮箱功能", "开启后主界面显示 QQ 邮箱会话卡片，关闭则不显示", com.tencent.qqlitepro.util.Config.mailEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda86(context)));
+        /* 开关：控制主界面置顶的 QQ 邮箱卡片（含轮询） */
+        viewGroup.addView(switchRow(context, "QQ邮箱卡片",
+                "主界面置顶显示邮箱卡片",
+                com.tencent.qqlitepro.util.Config.mailEnabled(context),
+                new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda86(context)));
     }
 
     /** 白名单提示文案 */
@@ -6835,8 +6949,51 @@ public final class SettingsInjector {
         java.net.HttpURLConnection httpURLConnection;
         java.io.File file = null;
         try {
-            // 卡顿/路径修复：不再直接使用 /sdcard 硬编码目录（Android 10+ 无权限会 mkdirs 失败→ENOENT）
-            java.io.File file2 = com.tencent.qqlitepro.util.Storage.dir(context, "update");
+            /*
+             * ===== 修复「下载更新包 EPERM (Operation not permitted)」=====
+             *
+             * 实测报错：
+             *   下载失败: /sdcard/QQMax增强/update/app-release.apk;
+             *   filename*=UTF-8''app-release.apk.tmp: open failed: EPERM
+             *
+             * Storage.ensureWritable 只验证"能建能删探针文件"，
+             * 但 Android 11 对 /sdcard/QQMax增强 这类非标准目录
+             * 会允许建空文件却拒绝持续写入（EPERM），
+             * 于是真正下载到 .tmp 时才失败。
+             *
+             * 改为**优先用应用私有目录**（filesDir/update）：
+             *   100% 可写、不受分区存储影响、免权限。
+             * 私有目录的 APK 用 FileProvider 安装（installApk 已支持）。
+             */
+            java.io.File file2 = null;
+            try {
+                java.io.File internal = new java.io.File(context.getFilesDir(), "update");
+                if (com.tencent.qqlitepro.util.Storage.ensureWritable(internal)) {
+                    file2 = internal;
+                    com.tencent.qqlitepro.util.Log.i(
+                            "更新下载: 使用应用私有目录 " + internal.getAbsolutePath());
+                }
+            } catch (Throwable ignored) {
+            }
+            if (file2 == null) {
+                /* 兜底：外部私有目录（Android/data/<pkg>/files/update，通常也可写） */
+                try {
+                    java.io.File ext = context.getExternalFilesDir(null);
+                    if (ext != null) {
+                        java.io.File d = new java.io.File(ext, "update");
+                        if (com.tencent.qqlitepro.util.Storage.ensureWritable(d)) {
+                            file2 = d;
+                            com.tencent.qqlitepro.util.Log.i(
+                                    "更新下载: 使用外部私有目录 " + d.getAbsolutePath());
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (file2 == null) {
+                /* 最后才退回 Storage 探测的公共目录 */
+                file2 = com.tencent.qqlitepro.util.Storage.dir(context, "update");
+            }
             if (!com.tencent.qqlitepro.util.Storage.ensureWritable(file2)) {
                 throw new java.io.IOException("无法创建更新目录: " + file2.getAbsolutePath());
             }
@@ -12861,18 +13018,72 @@ public final class SettingsInjector {
         }
     }
 
+    /**
+     * 启动系统安装器安装更新包。
+     *
+     * ===== 修复 bug #7（下载更新包报错） =====
+     *
+     * 原实现：
+     *     allowFileUriLaunch();                       // 反射把 StrictMode 设为 LAX
+     *     Uri uri = Uri.fromFile(file);               // file:// URI
+     *     intent.setDataAndType(uri, "application/vnd...");
+     *
+     * 问题：
+     *   1) Android 7.0(API 24) 起，跨进程传递 file:// URI 会抛
+     *      FileUriExposedException。allowFileUriLaunch() 依赖
+     *      StrictMode$VmPolicy$Builder 的构造签名，部分 ROM 上反射直接失败
+     *      （异常被 catch 后静默忽略），于是安装必然报错。
+     *   2) 即便反射成功，在宿主进程里把 StrictMode 全局设为 LAX
+     *      副作用过大，且系统安装器是另一个进程，仍可能拒绝。
+     *
+     * 现改为标准 FileProvider：
+     *   - Manifest 已声明 androidx.core.content.FileProvider
+     *     authorities = com.tencent.qqlitepro.fileprovider
+     *   - res/xml/file_paths.xml 映射了 filesDir/update 等目录
+     *   - 用 FLAG_GRANT_READ_URI_PERMISSION 把读权限授给安装器
+     *   - FileProvider 不可用时，退回 file:// 方案（老系统仍能装）
+     */
     private static void installApk(android.content.Context context, java.io.File file) {
+        if (file == null || !file.exists()) {
+            toast(context, "更新包不存在，请重新下载");
+            return;
+        }
+        android.content.Intent intent = new android.content.Intent("android.intent.action.VIEW");
+        intent.setType("application/vnd.android.package-archive");
+        boolean ok = false;
+
+        /* ---- 首选：FileProvider（Android 7+ 唯一可靠方案） ---- */
         try {
-            allowFileUriLaunch();
-            android.net.Uri uriFromFile = android.net.Uri.fromFile(file);
-            android.content.Intent intent = new android.content.Intent("android.intent.action.VIEW");
-            intent.setDataAndType(uriFromFile, "application/vnd.android.package-archive");
-            intent.addFlags(268435456);
-            intent.addFlags(1);
+            android.net.Uri uri = com.tencent.qqlitepro.UpdateFileProvider.uriFor(file);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);
-        } catch (java.lang.Throwable thRethrow14) {
-            com.tencent.qqlitepro.util.Log.w("启动系统安装器失败: " + thRethrow14);
-            toast(context, "无法启动安装器: " + thRethrow14.getMessage());
+            ok = true;
+            com.tencent.qqlitepro.util.Log.i("安装更新包(FileProvider): " + uri);
+        } catch (java.lang.Throwable t1) {
+            com.tencent.qqlitepro.util.Log.w("FileProvider 安装失败，尝试 file:// 兜底: " + t1);
+        }
+
+        /* ---- 兜底：老系统 / FileProvider 未生效时用 file:// ---- */
+        if (!ok) {
+            try {
+                allowFileUriLaunch();
+                android.net.Uri uri = android.net.Uri.fromFile(file);
+                intent.setDataAndType(uri, "application/vnd.android.package-archive");
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                context.startActivity(intent);
+                ok = true;
+                com.tencent.qqlitepro.util.Log.i("安装更新包(file://): " + uri);
+            } catch (java.lang.Throwable t2) {
+                com.tencent.qqlitepro.util.Log.w("启动系统安装器失败: " + t2);
+            }
+        }
+
+        if (!ok) {
+            toast(context, "无法启动安装器。更新包已保存在：\n" + file.getAbsolutePath()
+                    + "\n请用文件管理器手动安装");
         }
     }
 

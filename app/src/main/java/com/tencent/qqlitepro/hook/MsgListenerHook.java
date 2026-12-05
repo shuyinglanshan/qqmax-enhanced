@@ -656,7 +656,36 @@ public final class MsgListenerHook {
         }
     }
 
+    private static volatile boolean sRawDumpEnabled = false;
+    private static volatile long sRawDumpCheckAt = 0L;
+
+    private static boolean rawDumpOn() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - sRawDumpCheckAt < 5000L) {
+            return sRawDumpEnabled;
+        }
+        try {
+            android.content.Context c = appContext();
+            sRawDumpEnabled = c != null
+                    && com.tencent.qqlitepro.util.Config.rawMsgDebug(c);
+        } catch (Throwable t) {
+            sRawDumpEnabled = false;
+        }
+        sRawDumpCheckAt = now;
+        return sRawDumpEnabled;
+    }
+
+    /**
+     * 记录消息原始 JSON（默认关闭）。
+     *
+     * GSON.toJson(整条消息) 是重操作：单条常 2000+ 字符，
+     * 活跃群每秒多条会把内核回调线程拖慢。
+     * 只有「调试 → 记录消息原文」打开时才做。
+     */
     private static void dumpRaw(java.lang.Object obj) {
+        if (!rawDumpOn()) {
+            return;
+        }
         try {
             java.lang.String strFieldString = fieldString(obj, "msgId");
             java.lang.String strFieldString2 = fieldString(obj, "peerUid");

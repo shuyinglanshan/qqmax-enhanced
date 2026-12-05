@@ -1395,6 +1395,56 @@ public final class Config {
         markDirtyAndPersist(context);
     }
 
+    /* ===== 消息原文调试（高开销，默认关闭）===== */
+    private static final java.lang.String KEY_RAW_MSG_DEBUG = "raw_msg_debug";
+    private static volatile boolean sRawMsgDebug = false;
+
+    /** 是否记录消息原始 JSON（默认关，开启后每条消息会做 GSON 序列化） */
+    public static boolean rawMsgDebug(android.content.Context context) {
+        if (!fastHit()) {
+            reload(context);
+        }
+        return sRawMsgDebug;
+    }
+
+    public static void setRawMsgDebug(android.content.Context context, boolean z) {
+        sRawMsgDebug = z;
+        markDirtyAndPersist(context);
+    }
+
+    /* ===== 长按菜单改版（M3 风格） ===== */
+    private static final java.lang.String KEY_CHAT_MENU_SKIN = "chat_menu_skin";
+    private static volatile boolean sChatMenuSkin = true;
+
+    /** 长按菜单是否套用 M3 风格（默认开） */
+    public static boolean chatMenuSkinEnabled(android.content.Context context) {
+        if (!fastHit()) {
+            reload(context);
+        }
+        return sChatMenuSkin;
+    }
+
+    public static void setChatMenuSkinEnabled(android.content.Context context, boolean z) {
+        sChatMenuSkin = z;
+        markDirtyAndPersist(context);
+    }
+
+    /* ===== 左滑回复 ===== */
+    private static final java.lang.String KEY_SWIPE_REPLY = "swipe_reply";
+    private static volatile boolean sSwipeReply = true;
+
+    public static boolean swipeReplyEnabled(android.content.Context context) {
+        if (!fastHit()) {
+            reload(context);
+        }
+        return sSwipeReply;
+    }
+
+    public static void setSwipeReplyEnabled(android.content.Context context, boolean z) {
+        sSwipeReply = z;
+        markDirtyAndPersist(context);
+    }
+
     /* 群聊消息统计天数 */
     private static final java.lang.String KEY_GROUP_STAT_DAYS = "group_stat_days";
     private static volatile int sGroupStatDays = 7;
@@ -1789,6 +1839,9 @@ public final class Config {
         jsonObject.addProperty(KEY_GROUP_STAT_DAYS, java.lang.Integer.valueOf(sGroupStatDays));
         jsonObject.addProperty(KEY_BUBBLE_THEME_ID, sBubbleThemeId);
         jsonObject.addProperty(KEY_BUBBLE_SCALE, java.lang.Float.valueOf(sBubbleScale));
+        jsonObject.addProperty(KEY_RAW_MSG_DEBUG, java.lang.Boolean.valueOf(sRawMsgDebug));
+        jsonObject.addProperty(KEY_CHAT_MENU_SKIN, java.lang.Boolean.valueOf(sChatMenuSkin));
+        jsonObject.addProperty(KEY_SWIPE_REPLY, java.lang.Boolean.valueOf(sSwipeReply));
         jsonObject.addProperty(KEY_MAIL_WEB_BG, sMailWebBg);
         jsonObject.addProperty(KEY_FORCE_NOTICE_READ, sForceNoticeRead);
         return jsonObject;
@@ -1905,6 +1958,9 @@ public final class Config {
         if (bs < 0.5f) bs = 0.5f;
         if (bs > 1.5f) bs = 1.5f;
         sBubbleScale = bs;
+        sRawMsgDebug = getBool(jsonObject, KEY_RAW_MSG_DEBUG, false);
+        sChatMenuSkin = getBool(jsonObject, KEY_CHAT_MENU_SKIN, true);
+        sSwipeReply = getBool(jsonObject, KEY_SWIPE_REPLY, true);
         sMailWebBg = getStr(jsonObject, KEY_MAIL_WEB_BG, "");
         sForceNoticeRead = getStr(jsonObject, KEY_FORCE_NOTICE_READ, "");
     }
@@ -2101,6 +2157,9 @@ public final class Config {
         sGroupStatDays = 7;
         sBubbleThemeId = "";
         sBubbleScale = 1.0f;
+        sRawMsgDebug = false;
+        sChatMenuSkin = true;
+        sSwipeReply = true;
         sTempChatEnabled = true;
         sLoaded = DEFAULT_ENABLED;
         sLastRead = java.lang.System.currentTimeMillis();

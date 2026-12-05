@@ -290,10 +290,51 @@ public final class FeedbackPage {
                     }
                     logCard.addView(row, rlp);
                 }
-                /* 默认选中第一条 */
-                selEntry[0] = 0;
+                /*
+                 * ===== 自动捕获最近的真实崩溃（按维护要求）=====
+                 *
+                 * 旧实现固定选第 0 条 —— 但条目是按文件顺序（旧→新）排列的，
+                 * 第 0 条往往是最早的一条启动记录/卡顿，不一定是用户刚遇到的崩溃。
+                 *
+                 * 现在从**末尾往前扫**，优先命中"真崩溃"类：
+                 *   未捕获异常 / 宿主崩溃 / 宿主闪退 / 模块异常
+                 * 没有真崩溃时才降档选 卡死/卡顿 类。
+                 * 启动记录、原始日志这两类永远不自动选中（它们不是崩溃）。
+                 */
+                int autoIdx = -1;
+                for (int k = entries.size() - 1; k >= 0; k--) {
+                    CrashLog.Entry en = entries.get(k);
+                    String kind = en == null || en.kind == null ? "" : en.kind;
+                    if (kind.contains("未捕获") || kind.contains("宿主崩溃")
+                            || kind.contains("宿主闪退") || kind.contains("模块异常")
+                            || kind.contains("CRASH") || kind.contains("崩溃")) {
+                        autoIdx = k;
+                        break;
+                    }
+                }
+                if (autoIdx < 0) {
+                    /* 没有真崩溃：降档选卡死/卡顿 */
+                    for (int k = entries.size() - 1; k >= 0; k--) {
+                        CrashLog.Entry en = entries.get(k);
+                        String kind = en == null || en.kind == null ? "" : en.kind;
+                        if (kind.contains("卡死") || kind.contains("卡顿")
+                                || kind.contains("HANG")) {
+                            autoIdx = k;
+                            break;
+                        }
+                    }
+                }
+                if (autoIdx < 0) {
+                    /* 只有启动/原始日志：不自动选中（用户可手动点） */
+                    autoIdx = -1;
+                }
+                selEntry[0] = autoIdx;
                 for (int k = 0; k < rowList.size(); k++) {
-                    styleLogRow(ctx, rowList.get(k), entries.get(k), k == 0);
+                    styleLogRow(ctx, rowList.get(k), entries.get(k), k == autoIdx);
+                }
+                if (autoIdx >= 0) {
+                    com.tencent.qqlitepro.util.Log.i("反馈: 自动选中崩溃条目 #"
+                            + autoIdx + " kind=" + entries.get(autoIdx).kind);
                 }
             }
             body.addView(logCard, top(ctx, 10));

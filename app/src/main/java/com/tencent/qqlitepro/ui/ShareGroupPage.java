@@ -539,15 +539,53 @@ public final class ShareGroupPage {
     static final class PendingInvite {
         final long groupUin;
         final Object appRuntime;
-        final android.content.Context ctx;
-        final TextView status;
+        /*
+         * ===== 修复「选择会话后点发送没后续」=====
+         *
+         * 根因：这里原来用 WeakReference 同时持有 Context 和 TextView，
+         * 而调起宿主选人页前我们**必须先 dismiss 自己的 Dialog**
+         * （否则选人页被 Dialog 遮住看不见）。
+         * Dialog 一关，那个 status TextView 就没人引用了，
+         * 被 GC 回收后 alive() 立刻返回 false ——
+         * 于是 c0 回调里所有分支都走进"视图已回收，放弃邀请"，
+         * 邀请永远发不出去，界面上也看不到任何提示。
+         *
+         * 修复：改用 **Application Context（强引用，全局唯一不泄漏 Activity）**，
+         * 发送流程不再依赖任何 View 存活；
+         * status TextView 单独用弱引用，仅用于"界面还在时回写文字"，
+         * 拿不到就只弹 Toast，不影响真正发送。
+         */
+        final android.content.Context appCtx;
+        final java.lang.ref.WeakReference<TextView> statusRef;
         final long createdAt = System.currentTimeMillis();
 
         PendingInvite(long groupUin, Object appRuntime, Context ctx, TextView status) {
             this.groupUin = groupUin;
             this.appRuntime = appRuntime;
-            this.ctx = ctx;
-            this.status = status;
+            android.content.Context ac = null;
+            try {
+                ac = ctx == null ? null : ctx.getApplicationContext();
+            } catch (Throwable ignored) {
+            }
+            this.appCtx = ac != null ? ac : ctx;
+            this.statusRef = new java.lang.ref.WeakReference<TextView>(status);
+        }
+
+        Context ctx() {
+            return appCtx;
+        }
+
+        TextView status() {
+            return statusRef.get();
+        }
+
+        /**
+         * 是否可以继续发送。
+         * 只要求有 Context —— Application Context 在整个进程生命周期内都有效，
+         * 不会因为 Dialog 关闭而失效。
+         */
+        boolean alive() {
+            return appCtx != null;
         }
     }
 
@@ -629,11 +667,17 @@ public final class ShareGroupPage {
                                             + " 人，有效" + uids.size() + " 人");
                                     sPending = null;
                                     if (uids.isEmpty()) {
-                                        toast(p.ctx, "未选择有效联系人");
+                                        if (!p.alive()) {
+                                            return;   /* 视图已回收，放弃 */
+                                        }
+                                        toast(p.ctx(), "未选择有效联系人");
                                         return;
                                     }
-                                    doInvite(p.ctx, p.appRuntime, p.groupUin,
-                                            uids, p.status);
+                                    if (!p.alive()) {
+                                        return;
+                                    }
+                                    doInvite(p.ctx(), p.appRuntime, p.groupUin,
+                                            uids, p.status());
                                 } catch (Throwable t) {
                                     Log.w("捕获选人结果失败 " + t);
                                 }
@@ -660,7 +704,9 @@ public final class ShareGroupPage {
                                     /* c0 已消费则 sPending 已被置空，这里只剩"取消" */
                                     sPending = null;
                                     Log.i("发送邀请: 用户取消（选人页关闭）");
-                                    postStatus(p.status, COLOR_HINT, "已取消邀请");
+                                    if (p.alive()) {
+                                        postStatus(p.status(), COLOR_HINT, "已取消邀请");
+                                    }
                                 } catch (Throwable ignored) {
                                 }
                             }

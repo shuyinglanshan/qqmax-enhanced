@@ -1332,4 +1332,81 @@ public final class FeedbackApi {
         String one = s.replace('\n', ' ').trim();
         return one.length() > 160 ? one.substring(0, 160) + "…" : one;
     }
+
+    /* ===================== 极验 GT4 人机验证 ===================== */
+
+    /**
+     * 极验初始化配置（服务端下发）。
+     */
+    public static class GtConfig {
+        /** 极验 captchaId（服务端配置） */
+        public String captchaId = "";
+        /** 展示形态：bind（手动触发）/ popup / float 等 */
+        public String product = "bind";
+        /** 语言：zh / en 等 */
+        public String language = "zh";
+        /** gt4.js 的加载地址 */
+        public String scriptUrl = "https://static.geetest.com/v4/gt4.js";
+    }
+
+    /**
+     * 极验验证成功后的 4 个值。
+     *
+     * 这 4 个值必须**原样**提交给服务端二次校验，绝不篡改。
+     */
+    public static class GtResult {
+        /** 一次性流水号 */
+        public String lotNumber = "";
+        /** 加密输出 */
+        public String captchaOutput = "";
+        /** 通过令牌 */
+        public String passToken = "";
+        /** 生成时间 */
+        public String genTime = "";
+    }
+
+    /**
+     * 查询某条消息的精华「设置者」。
+     *
+     * 用于长按菜单判断「能不能取消」：
+     *   只有 markedBy == 自己 QQ 号时才允许取消，
+     *   否则会越权删掉别人设的精华。
+     *
+     * 实现：复用 /api/essence 列表接口按 msgId 匹配，
+     * 比再开一个服务端端点更省事，且列表里就带 markedBy。
+     *
+     * @return null = 查询失败 或 不是精华；" " = 是精华但 markedBy 为空；
+     *         否则为 markedBy 原文
+     */
+    public static String essenceMarkedBy(String groupId, String msgId) {
+        try {
+            if (groupId == null || groupId.isEmpty()
+                    || msgId == null || msgId.isEmpty()) {
+                return null;
+            }
+            String r = get("/api/essence?groupId=" + enc(groupId) + "&limit=200");
+            if (r == null) {
+                return null;
+            }
+            org.json.JSONObject o = new org.json.JSONObject(r);
+            if (!o.optBoolean("ok", false)) {
+                return null;
+            }
+            org.json.JSONArray items = o.optJSONArray("items");
+            if (items == null) {
+                return null;
+            }
+            for (int i = 0; i < items.length(); i++) {
+                org.json.JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                if (!msgId.equals(it.optString("msgId"))) continue;
+                String by = it.optString("markedBy", "");
+                return by == null || by.trim().isEmpty() ? " " : by.trim();
+            }
+            return null;   /* 不在列表里 = 不是精华 */
+        } catch (Throwable t) {
+            Log.w("精华: 查询设置者失败 " + t);
+            return null;
+        }
+    }
 }

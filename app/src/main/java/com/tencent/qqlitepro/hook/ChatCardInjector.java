@@ -168,4 +168,213 @@ public final class ChatCardInjector {
 
     /** 临时会话卡片渲染开关（已关闭） */
     public static final boolean CARD_RENDER_ENABLED = false;
+
+    /* ==================== 邮箱卡片注入（置顶） ==================== */
+
+    private static volatile boolean sMailCardHooked = false;
+    /** 邮箱卡片占位 uid（不会与真实会话冲突） */
+    private static final String MAIL_CARD_UID = "qqmax_mail_card";
+
+    /**
+     * 把「QQ 邮箱」卡片注入到会话列表顶部。
+     *
+     * ===== 为什么用 submitList 而不是改写 position =====
+     * 逆向宿主 ChatsListAdapter 确认：
+     *   f(position)          = currentList.get(position)
+     *   getItemViewType(pos) = ...b(f(position))
+     *   k(holder, pos)       = holder.e(f(position))
+     * 也就是 position 就是 currentList 下标、身份键是 long chatUid。
+     * "虚拟插入 + 改写 position" 与这套语义冲突，会导致卡片重复/预览串位。
+     *
+     * 因此改为在 submitList 阶段把邮箱 item **真正写进数据源**，
+     * 这样 position 天生对齐，宿主渲染完全正常。
+     */
+    public static void installMailCardHook(final java.lang.ClassLoader cl) {
+        if (sMailCardHooked) {
+            return;
+        }
+        try {
+            java.lang.Class<?> adapterCls = java.lang.Class.forName(
+                    "com.tencent.qqnt.chats.core.adapter.ChatsListAdapter",
+                    false, cl);
+            boolean ok = false;
+            for (java.lang.reflect.Method m : adapterCls.getDeclaredMethods()) {
+                if (!"submitList".equals(m.getName())) {
+                    continue;
+                }
+                java.lang.Class<?>[] ps = m.getParameterTypes();
+                if (ps.length < 1 || !java.util.List.class.isAssignableFrom(ps[0])) {
+                    continue;
+                }
+                de.robv.android.xposed.XposedBridge.hookMethod(m,
+                        new de.robv.android.xposed.XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                try {
+                                    injectMailCard(param);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+                ok = true;
+            }
+            /*
+             * 卡片点击 → 打开邮箱管理页。
+             *
+             * 宿主点击会话时走 onItemClick 回调，参数是 chatItem；
+             * 我们在此拦一道：如果是邮箱卡片（peerUid 命中），
+             * 不交给宿主（宿主会尝试打开不存在的会话），
+             * 直接 dismiss 并弹模块自己的邮箱页。
+             */
+            try {
+                for (java.lang.reflect.Method m : adapterCls.getDeclaredMethods()) {
+                    String mn = m.getName();
+                    if (!"b".equals(mn) && !"c".equals(mn)) {
+                        continue;
+                    }
+                    java.lang.Class<?>[] ps = m.getParameterTypes();
+                    if (ps.length < 1) {
+                        continue;
+                    }
+                    de.robv.android.xposed.XposedBridge.hookMethod(m,
+                            new de.robv.android.xposed.XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    try {
+                                        if (param.args == null || param.args.length == 0) {
+                                            return;
+                                        }
+                                        String uid = peerUidOfItem(param.args[0]);
+                                        if (!MAIL_CARD_UID.equals(uid)) {
+                                            return;
+                                        }
+                                        param.setResult(null);
+                                        android.content.Context c =
+                                                com.tencent.qqlitepro.cache.MsgCache.appContext();
+                                        if (c != null) {
+                                            com.tencent.qqlitepro.hook.SettingsInjector
+                                                    .openMailPage(c);
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
+                }
+            } catch (Throwable ignored) {
+            }
+            {
+            }
+            sMailCardHooked = ok;
+            com.tencent.qqlitepro.util.Log.i("邮箱卡片: submitList 注入 hook "
+                    + (ok ? "已安装" : "未找到目标方法"));
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("邮箱卡片: hook 失败 " + t);
+        }
+    }
+
+    /** 在提交的列表里插入（或移除）邮箱卡片 */
+    @SuppressWarnings("unchecked")
+    private static void injectMailCard(de.robv.android.xposed.XC_MethodHook.MethodHookParam param) {
+        android.content.Context ctx = com.tencent.qqlitepro.cache.MsgCache.appContext();
+        if (ctx == null) {
+            return;
+        }
+        if (param.args == null || param.args.length == 0) {
+            return;
+        }
+        Object a0 = param.args[0];
+        if (!(a0 instanceof java.util.List)) {
+            return;
+        }
+        java.util.List src = (java.util.List) a0;
+
+        boolean wantCard = com.tencent.qqlitepro.util.Config.mailEnabled(ctx);
+        /* 先剥离上一轮的邮箱卡片（幂等） */
+        java.util.ArrayList<Object> cleaned = new java.util.ArrayList<>(src.size());
+        boolean hadCard = false;
+        for (Object it : src) {
+            if (it == null) {
+                continue;
+            }
+            String uid = peerUidOfItem(it);
+            if (MAIL_CARD_UID.equals(uid)) {
+                hadCard = true;
+                continue;
+            }
+            cleaned.add(it);
+        }
+        if (!wantCard) {
+            if (hadCard) {
+                param.args[0] = cleaned;
+            }
+            return;
+        }
+
+        /* 构造邮箱卡片 item */
+        Object card = buildMailCardItem(ctx);
+        if (card == null) {
+            return;
+        }
+        /* 置顶：插到最前面（跳过 FixHeadItem 这类非会话占位） */
+        int insertAt = 0;
+        for (int i = 0; i < cleaned.size(); i++) {
+            Object it = cleaned.get(i);
+            if (it != null && it.getClass().getName().endsWith("FixHeadItem")) {
+                insertAt = i + 1;
+            } else {
+                break;
+            }
+        }
+        cleaned.add(insertAt, card);
+        param.args[0] = cleaned;
+    }
+
+    /** 从 chatItem 取 peerUid */
+    private static String peerUidOfItem(Object item) {
+        try {
+            Object info = XposedHelpers.getObjectField(item, "a");
+            Object uid = XposedHelpers.getObjectField(info, "peerUid");
+            return uid == null ? "" : String.valueOf(uid);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * 构造邮箱卡片。
+     *
+     * 复用 QqKernel 现有的临时会话 item 构造能力（同一套 RecentContactChatItem
+     * 字段填充逻辑），只是把 uid/昵称/预览/未读换成邮箱的。
+     */
+    private static Object buildMailCardItem(android.content.Context ctx) {
+        try {
+            int unread = com.tencent.qqlitepro.util.Config.mailUnreadCount(ctx);
+            String addr = com.tencent.qqlitepro.util.Config.mailAddr(ctx);
+            boolean verified = com.tencent.qqlitepro.util.Config.mailVerified(ctx);
+
+            /* 显示名 / 预览文案 */
+            String name = "QQ邮箱";
+            String preview;
+            if (addr == null || addr.isEmpty()) {
+                preview = "未配置邮箱，点击设置";
+            } else if (!verified) {
+                preview = addr + "（未验证）";
+            } else if (unread > 0) {
+                preview = "有 " + unread + " 封未读邮件";
+            } else {
+                preview = "暂无新邮件";
+            }
+
+            /*
+             * 构造宿主可渲染的 item。
+             * QqKernel.tempChatItemFor 需要先在临时会话表里登记，
+             * 这里改用更底层的方式：直接借它的模板字段填充。
+             */
+            return com.tencent.qqlitepro.http.QqKernel.buildMailCardItem(
+                    MAIL_CARD_UID, name, preview, unread);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("邮箱卡片: 构造失败 " + t);
+            return null;
+        }
+    }
 }

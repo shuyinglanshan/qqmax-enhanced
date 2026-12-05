@@ -260,6 +260,24 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
                                     com.tencent.qqlitepro.util.Log.e(
                                             "QQMax 设置入口注入失败: " + t);
                                 }
+                                /*
+                                 * ===== 2.0.0 扩展功能：设置入口 =====
+                                 *
+                                 * 与模块自有设置同一时机（延迟 3s，门禁前可见）。
+                                 * 只注册设置页行（HomeRows/BasicRows）+ 返回导航，
+                                 * 真正的功能 hook 在门禁通过后的 install() 里装。
+                                 *
+                                 * 完全隔离：任何异常都不影响模块自身流程。
+                                 */
+                                try {
+                                    com.tencent.qqlitepro.qqmax.QqMax125
+                                            .installSettings(loadPackageParam.classLoader);
+                                    com.tencent.qqlitepro.util.Log.i(
+                                            "QQMax 2.0.0 设置入口已安装");
+                                } catch (java.lang.Throwable t2) {
+                                    com.tencent.qqlitepro.util.Log.e(
+                                            "QQMax 2.0.0 设置入口安装失败: " + t2);
+                                }
                             }
                         }, 3000L);
             } catch (java.lang.Throwable th4) {
@@ -271,20 +289,17 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
         } catch (java.lang.Throwable th5) {
             com.tencent.qqlitepro.util.Log.w("设置宿主类加载器失败: " + th5);
         }
-        if (!sGroupPassed) {
-            /* 先把历史上「已确认加入」的记录读回内存，让重启也能直接放行 */
-            try {
-                com.tencent.qqlitepro.http.QqKernel.setClassLoader(loadPackageParam.classLoader);
-            } catch (java.lang.Throwable ignored) {
-            }
-            try {
-                com.tencent.qqlitepro.http.QqKernel.loadOfficialGroupCache();
-            } catch (java.lang.Throwable th0) {
-                com.tencent.qqlitepro.util.Log.w("读取官方群确认记录失败: " + th0);
-            }
-            startGroupGate(loadPackageParam);
-            return;
-        }
+        /*
+         * ===== 官方群门禁已移除（按维护要求）=====
+         *
+         * 原逻辑：未加入官方群时只装设置外壳，功能 hook 全部等门禁通过。
+         * 现在直接视为已通过，全部功能立即注入，不再做任何群成员校验。
+         *
+         * 保留 sGroupPassed 字段与 isGroupPassed() 供其它代码查询，
+         * 恒为 true，行为与「已加入」完全一致。
+         */
+        sGroupPassed = true;
+        com.tencent.qqlitepro.util.Log.i("官方群门禁已移除：直接注入全部功能");
         /*
          * 风控绕过移到后台线程。
          *
@@ -461,6 +476,13 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             com.tencent.qqlitepro.util.Log.e("语音波形防崩 hook 失败: " + th15);
         }
         com.tencent.qqlitepro.util.Log.i("启动耗时: 语音波形=" + (java.lang.System.currentTimeMillis() - _ptth15) + "ms");
+        try {
+            /* 邮箱卡片：主界面置顶显示（submitList 阶段真正插入数据源） */
+            com.tencent.qqlitepro.hook.ChatCardInjector
+                    .installMailCardHook(loadPackageParam.classLoader);
+        } catch (java.lang.Throwable tmc) {
+            com.tencent.qqlitepro.util.Log.w("邮箱卡片 hook 安装失败: " + tmc);
+        }
         try {
             com.tencent.qqlitepro.hook.ChatCardInjector.patch(loadPackageParam.classLoader);
 
@@ -891,6 +913,21 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
         java.lang.ClassLoader classLoader = sHostCl;
         if (classLoader == null) {
             return;
+        }
+        /*
+         * ===== 2.0.0 扩展功能：全部功能 hook =====
+         *
+         * 挂在这里的原因：retryLateInstalls 只在门禁通过后由
+         * Activity onResume 驱动，与模块其它功能 hook 的语义一致
+         * （门禁未过时只有设置入口可见，功能不可用）。
+         */
+        try {
+            com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 开始装载功能 hook");
+            com.tencent.qqlitepro.qqmax.QqMax125.install(classLoader);
+            com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 功能 hook 装载完成，"
+                    + "gatePassed=" + com.tencent.qqlitepro.qqmax.QqMax125.gatePassed());
+        } catch (java.lang.Throwable tq) {
+            com.tencent.qqlitepro.util.Log.e("QQMax 2.0.0 功能安装失败: " + tq);
         }
         try {
             if (!com.tencent.qqlitepro.hook.MediaPickerHook.isInstalled()) {

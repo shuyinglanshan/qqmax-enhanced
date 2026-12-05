@@ -7890,17 +7890,27 @@ public final class QqKernel {
      */
     public static long[] statsTimeRange(int days) {
         int n = Math.max(1, Math.min(7, days));
-        long end = java.lang.System.currentTimeMillis();
-        /* 终点截到秒，与模板里显示的秒级时间对齐 */
-        end = end - (end % 1000L);
+        /*
+         * ===== 统计区间（按维护要求调整）=====
+         *
+         * 规则：
+         *   起点 = **点击统计这一天**的 00:00:00
+         *   终点 = 起点 + N 天 的 00:00:00
+         *
+         * 例：12-05 任意时刻点击、N=7
+         *   → 12-05 00:00:00 ~ 12-12 00:00:00
+         *
+         * 旧实现是「N 天前 0 点 → 现在」（往后看），
+         * 用户要的是「今天 0 点 → N 天后 0 点」（往前看）。
+         */
         java.util.Calendar c = java.util.Calendar.getInstance();
-        c.setTimeInMillis(end);
         c.set(java.util.Calendar.HOUR_OF_DAY, 0);
         c.set(java.util.Calendar.MINUTE, 0);
         c.set(java.util.Calendar.SECOND, 0);
         c.set(java.util.Calendar.MILLISECOND, 0);
-        c.add(java.util.Calendar.DAY_OF_YEAR, -n);
         long start = c.getTimeInMillis();
+        c.add(java.util.Calendar.DAY_OF_YEAR, n);
+        long end = c.getTimeInMillis();
         return new long[]{start, end};
     }
 
@@ -11358,5 +11368,56 @@ public final class QqKernel {
         return applyResult;
     }
 
-
+    /**
+     * 构造「QQ 邮箱」会话卡片 item（供主列表置顶显示）。
+     *
+     * 复用临时会话的 item 构造管线（buildTempChatInfo），
+     * 只是把 uid / 昵称 / 预览 / 未读换成邮箱的语义。
+     *
+     * @param uid     固定占位 uid（qqmax_mail_card），用于识别与剥离
+     * @param name    显示名（QQ邮箱）
+     * @param preview 预览文案
+     * @param unread  未读数
+     * @return 宿主可渲染的 RecentContactChatItem；模板未就绪返回 null
+     */
+    public static java.lang.Object buildMailCardItem(java.lang.String uid,
+                                                     java.lang.String name,
+                                                     java.lang.String preview,
+                                                     int unread) {
+        try {
+            java.lang.Object template = sTempChatTemplate;
+            if (template == null) {
+                /*
+                 * 模板还没捕获到：主列表首次渲染时宿主还没跑过会话扫描。
+                 * 返回 null 让调用方跳过（下一次 submitList 会再试）。
+                 */
+                return null;
+            }
+            /*
+             * buildTempChatInfo 会用模板克隆出 RecentContactInfo，
+             * 再包成 RecentContactChatItem。
+             * 昵称走 str2，msgTime 传当前时间保证排序靠前。
+             */
+            java.lang.Object item = buildTempChatInfo(template, uid, 0L, 1,
+                    name, java.lang.System.currentTimeMillis());
+            if (item == null) {
+                return null;
+            }
+            /* 覆盖预览与未读 */
+            try {
+                java.lang.Object info = fieldValue(item, "a");
+                if (info != null) {
+                    de.robv.android.xposed.XposedHelpers.setObjectField(
+                            info, "abstractContent", preview);
+                    de.robv.android.xposed.XposedHelpers.setIntField(
+                            info, "unreadCnt", unread);
+                }
+            } catch (Throwable ignored) {
+            }
+            return item;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("buildMailCardItem 失败 " + t);
+            return null;
+        }
+    }
 }

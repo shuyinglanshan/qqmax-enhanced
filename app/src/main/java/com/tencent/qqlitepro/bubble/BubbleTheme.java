@@ -89,6 +89,9 @@ public final class BubbleTheme {
     /** 当前主题的气泡 Drawable 缓存（obj 侧 / self 侧） */
     private static volatile Drawable sGuestDrawable = null;
     private static volatile Drawable sSelfDrawable = null;
+    /** 图片/媒体消息气泡（主题包提供 aio_user_pic_nor.9.png 时才有） */
+    private static volatile Drawable sGuestPicDrawable = null;
+    private static volatile Drawable sSelfPicDrawable = null;
     private static volatile String sLoadedId = "";
 
     private BubbleTheme() {
@@ -367,12 +370,24 @@ public final class BubbleTheme {
     }
 
     public static void uninstall(Context ctx, String themeId) {
+        /*
+         * 顺序很关键：先判断/切走，再删文件。
+         *
+         * 旧实现先 deleteRecursive 再 setActive("")：
+         * 如果删的是当前主题，中间有极短窗口
+         * drawable 还指着已被删除的文件（虽然内存里还能用），
+         * 而且如果 setActive 抛异常，就会出现
+         * "主题已删除但 activeId 还指着它"的脏状态。
+         */
+        boolean wasActive = themeId != null
+                && themeId.equals(getActiveId(ctx));
+        if (wasActive) {
+            /* 先切回默认（会 invalidate 缓存） */
+            setActive(ctx, "");
+        }
         try {
             deleteRecursive(themeDir(ctx, themeId));
         } catch (Throwable ignored) {
-        }
-        if (themeId != null && themeId.equals(Config_getActiveId(ctx))) {
-            setActive(ctx, "");
         }
     }
 
@@ -541,7 +556,22 @@ public final class BubbleTheme {
      * @param locationType 宿主语义：0 = 对方(guest)，其它 = 自己(host)
      * @return null 表示没有启用主题，调用方应保持宿主原样
      */
+    /**
+     * 快速路径缓存：避免每帧 bind 都走
+     *   getActiveId → Config.bubbleThemeId → fastHit/reload
+     *   → ensureLoaded(synchronized 锁竞争)
+     *
+     * 缓存键是「已加载的主题 ID」；主题切换时 setActive → invalidate
+     * 会把 sLoadedId 清空，下一帧自然重新加载，不会读到旧数据。
+     *
+     * @return Drawable 或 null（未启用主题）
+     */
     public static Drawable getBubble(Context ctx, int locationType) {
+        /* 快路径 1：已经加载过 → 直接返回（无锁、无 IO、无方法链） */
+        Drawable fast = (locationType == 0) ? sGuestDrawable : sSelfDrawable;
+        if (fast != null && sCurrent != null) {
+            return fast;
+        }
         try {
             if (ctx == null) {
                 return null;
@@ -570,18 +600,54 @@ public final class BubbleTheme {
         }
     }
 
+    /**
+     * 取「媒体消息（图片/视频）」用的气泡 Drawable。
+     *
+     * 有些主题包会额外提供 aio_user_pic_nor.9.png（专门给图片消息的气泡，
+     * 通常比文字气泡更"薄"，避免图片外面套一圈厚边框）。
+     *
+     * @return null 表示主题没有提供媒体气泡，调用方应保持宿主原样
+     */
+    public static Drawable getMediaBubble(Context ctx, int locationType) {
+        Drawable fast = (locationType == 0) ? sGuestPicDrawable : sSelfPicDrawable;
+        if (fast != null) {
+            return fast;
+        }
+        /* 未加载则尝试加载一次（可能刚切主题） */
+        try {
+            if (ctx == null) {
+                return null;
+            }
+            String id = getActiveId(ctx);
+            if (id.isEmpty()) {
+                return null;
+            }
+            ensureLoaded(ctx, id);
+            return (locationType == 0) ? sGuestPicDrawable : sSelfPicDrawable;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 当前主题是否提供了媒体气泡 */
+    public static boolean hasMediaBubble(Context ctx) {
+        return getMediaBubble(ctx, 0) != null;
+    }
+
     /** 取当前主题的文字颜色；无主题返回 0（调用方保持原色） */
     public static int getTextColor(Context ctx) {
+        /* 快路径：已加载 → 直接返回 */
+        Info cur = sCurrent;
+        if (cur != null) {
+            return cur.textColor;
+        }
         try {
-            Info cur = sCurrent;
-            if (cur == null) {
-                String id = getActiveId(ctx);
-                if (id.isEmpty()) {
-                    return 0;
-                }
-                ensureLoaded(ctx, id);
-                cur = sCurrent;
+            String id = getActiveId(ctx);
+            if (id.isEmpty()) {
+                return 0;
             }
+            ensureLoaded(ctx, id);
+            cur = sCurrent;
             return cur == null ? 0 : cur.textColor;
         } catch (Throwable t) {
             return 0;
@@ -624,6 +690,26 @@ public final class BubbleTheme {
             host = mirror(guest);
         }
         sSelfDrawable = host;
+
+        /* --- 媒体（图片）气泡：主题包提供了 aio_user_pic_nor.9.png 才加载 --- */
+        sGuestPicDrawable = null;
+        sSelfPicDrawable = null;
+        File picFile = new File(info.dir, F_PIC);
+        if (!picFile.isFile()) {
+            File alt = new File(info.dir, F_PIC + ".png");
+            if (alt.isFile()) {
+                picFile = alt;
+            }
+        }
+        if (picFile.isFile()) {
+            Drawable pic = decodeNinePatch(picFile, ctx);
+            if (pic != null) {
+                sGuestPicDrawable = pic;
+                sSelfPicDrawable = mirror(pic);
+                Log.i(TAG + ": 媒体气泡已加载（" + picFile.getName() + "）");
+            }
+        }
+
         sCurrent = info;
         Log.i(TAG + ": 已加载主题 " + info.name + "（" + id + "）"
                 + " textColor=#" + Integer.toHexString(info.textColor));

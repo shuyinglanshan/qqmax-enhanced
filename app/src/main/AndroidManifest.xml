@@ -34,6 +34,21 @@
             android:authorities="com.tencent.qqlitepro.status"
             android:exported="true" />
 
+        <!--
+            更新包安装用（bug #7）。
+            installApk 用 content:// URI 交付 APK，取代 file:// + StrictMode 反射绕过。
+
+            注意：这里是**自己实现**的最小 FileProvider（UpdateFileProvider），
+            不是 androidx.core.content.FileProvider —— 为了避免为一个功能
+            引入整条 androidx.core 依赖（模块 UI 全部是原生 View）。
+            该实现只读、只暴露私有 filesDir/update/，并做 canonicalPath 越界校验。
+        -->
+        <provider
+            android:name="com.tencent.qqlitepro.UpdateFileProvider"
+            android:authorities="com.tencent.qqlitepro.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- Xposed 模块声明 -->
         <meta-data
             android:name="xposedmodule"

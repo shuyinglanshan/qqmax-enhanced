@@ -242,7 +242,22 @@ public final class QqDynamicScheduler {
                 z4 = z5;
                 i = i2;
                 try {
+                    /*
+                     * 黑名单命中 → 跳过这条动态。
+                     *
+                     * 修复：原代码这里是空块（反编译丢失了 continue），
+                     * 匹配到黑名单后什么都不做继续往下跑，
+                     * 于是黑名单里的人照样被点赞/评论 —— 用户反馈的
+                     * 「QQ动态黑名单不生效」就是这个原因。
+                     */
                     if (blacklist.contains(java.lang.String.valueOf(feedRecord.owner))) {
+                        com.tencent.qqlitepro.util.Log.i("QQ动态: 跳过黑名单 owner="
+                                + feedRecord.owner);
+                        set = blacklist;
+                        j = jSelfUin;
+                        z5 = z4;
+                        i2 = i;
+                        continue;
                     }
                     set = blacklist;
                     j = jSelfUin;
@@ -493,7 +508,14 @@ public final class QqDynamicScheduler {
                 z3 = z4;
                 i2 = i3;
                 try {
+                    /* 同上：黑名单命中必须跳过，否则黑名单形同虚设 */
                     if (blacklist.contains(java.lang.String.valueOf(next.owner))) {
+                        com.tencent.qqlitepro.util.Log.i("QQ动态: 跳过黑名单 owner="
+                                + next.owner);
+                        i4 = i;
+                        z4 = z3;
+                        i3 = i2;
+                        continue;
                     }
                     i4 = i;
                     z4 = z3;

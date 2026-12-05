@@ -252,10 +252,20 @@ public final class BubbleStorePage {
 
     /** 本次文件选择的 requestCode（与 MediaPickerHook 其他请求不冲突） */
     private static final int REQ_ZIP_PICK = 24401;
-    /** 当前 reload（文件选择回传后刷新用） */
-    private static volatile Runnable sReloadAfterPick = null;
+    /**
+     * 当前 reload（文件选择回传后刷新用）。
+     *
+     * WeakReference：reload 闭包捕获了 Dialog 的视图树，
+     * 静态强引用会让已关闭的 Dialog 泄漏 10 分钟。
+     */
+    private static volatile java.lang.ref.WeakReference<Runnable> sReloadAfterPick = null;
     /** 选择器发起时间（超过 10 分钟视为过期） */
     private static volatile long sPickAt = 0L;
+
+    private static Runnable peekReload() {
+        java.lang.ref.WeakReference<Runnable> r = sReloadAfterPick;
+        return r == null ? null : r.get();
+    }
 
     /**
      * 调起系统文件选择器选 .zip 主题包。
@@ -263,7 +273,7 @@ public final class BubbleStorePage {
      * 通过 MediaPickerHook 的通用回调机制接收结果
      * （内部 hook 了宿主 Fragment/Activity 的 onActivityResult）。
      */
-    private static void launchZipPicker(final Context ctx, final Runnable reload) {
+    static void launchZipPicker(final Context ctx, final Runnable reload) {
         try {
             android.app.Activity act = com.tencent.qqlitepro.hook.ChatCardInjector
                     .anyActivityPublic();
@@ -278,13 +288,13 @@ public final class BubbleStorePage {
             /* 某些 ROM 不认 application/zip，加个后备 */
             intent.putExtra("android.intent.extra.MIME_TYPES",
                     new String[]{"application/zip", "application/octet-stream"});
-            sReloadAfterPick = reload;
+            sReloadAfterPick = new java.lang.ref.WeakReference<Runnable>(reload);
             sPickAt = java.lang.System.currentTimeMillis();
             com.tencent.qqlitepro.hook.MediaPickerHook.registerResultCallback(
                     REQ_ZIP_PICK, new com.tencent.qqlitepro.hook.MediaPickerHook.ResultCallback() {
                         @Override
                         public void onResult(android.net.Uri uri) {
-                            handlePickedZip(ctx, uri, sReloadAfterPick);
+                            handlePickedZip(ctx, uri, peekReload());
                         }
                     });
             act.startActivityForResult(
@@ -444,7 +454,7 @@ public final class BubbleStorePage {
     }
 
     /** 直接从 zip 条目解码 Bitmap（不落盘） */
-    private static Bitmap decodeZipBitmap(File zip, String entryName) {
+    static Bitmap decodeZipBitmap(File zip, String entryName) {
         java.util.zip.ZipFile zf = null;
         java.io.InputStream is = null;
         try {
@@ -495,7 +505,7 @@ public final class BubbleStorePage {
      *      （兼容根目录 / static/ 两种位置）
      *   3) 子目录下还有子目录，且子目录是主题    → 素材包目录，逐个列出
      */
-    private static List<ScanItem> scanLocal() {
+    static List<ScanItem> scanLocal() {
         ArrayList<ScanItem> out = new ArrayList<ScanItem>();
         File root = new File(BUBBLE_ROOT);
         if (!root.isDirectory()) {
@@ -612,7 +622,7 @@ public final class BubbleStorePage {
             ph.setCornerRadius(dp(ctx, 6));
             iv.setBackground(ph);
         }
-        row.addView(iv, new LinearLayout.LayoutParams(dp(ctx, 46), dp(ctx, 46)));
+        row.addView(iv, new LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)));
 
         LinearLayout mid = new LinearLayout(ctx);
         mid.setOrientation(1);
@@ -662,7 +672,7 @@ public final class BubbleStorePage {
     }
 
     /** 普通单个 zip 导入 */
-    private static void installSingleZip(Context ctx, ScanItem it, Runnable reload) {
+    static void installSingleZip(Context ctx, ScanItem it, Runnable reload) {
         String themeId = sanitizeId(it.name);
         String err = BubbleTheme.installZip(ctx, themeId, it.source);
         if (err == null) {
@@ -675,8 +685,8 @@ public final class BubbleStorePage {
     }
 
     /** 素材全集包批量导入（后台线程 + 进度 toast） */
-    private static void batchImport(final Context ctx, final ScanItem it,
-                                    final Runnable reload) {
+    static void batchImport(final Context ctx, final ScanItem it,
+                            final Runnable reload) {
         toast(ctx, "开始批量导入，请留意进度提示…");
         new Thread(new Runnable() {
             @Override
@@ -717,7 +727,20 @@ public final class BubbleStorePage {
         }, "bubble-batch").start();
     }
 
-    /** 把任意名字转成安全的主题 ID */
+    /**
+     * 把任意名字转成安全的主题 ID（同时用作目录名）。
+     *
+     * 修复：原实现把「非 ASCII 字母数字」一律替换成 '_'，
+     * 导致中文主题名全部塌缩成下划线 ——
+     *   「泡泡鱼」-> "___"、「测试主题B」-> "____B"
+     * 后果有两个：
+     *   1) 已安装列表里 ID 显示成一串 ______，无法分辨；
+     *   2) **字数相同的中文主题会互相覆盖**（都映射到同一个目录）。
+     *
+     * 现在只过滤真正会破坏文件系统的字符
+     * （/ \ : * ? " < > | 以及控制字符），中文/日文/emoji 一律保留。
+     * Android 的 ext4/f2fs 与 Java File 都按 UTF-8 处理，可安全使用。
+     */
     private static String sanitizeId(String s) {
         if (s == null || s.isEmpty()) {
             return "theme_" + System.currentTimeMillis();
@@ -725,14 +748,21 @@ public final class BubbleStorePage {
         StringBuilder sb = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-                    || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-                sb.append(c);
-            } else {
-                sb.append('_');
-            }
+            boolean illegal = c == '/' || c == '\\' || c == ':' || c == '*'
+                    || c == '?' || c == '"' || c == '<' || c == '>'
+                    || c == '|' || c < 0x20 || c == 0x7f;
+            sb.append(illegal ? '_' : c);
         }
-        return sb.toString();
+        String out = sb.toString().trim();
+        /* 全是点的名字在部分文件系统上无意义，兜底 */
+        if (out.isEmpty() || out.matches("\\.+")) {
+            return "theme_" + System.currentTimeMillis();
+        }
+        /* 目录名过长时截断（大多数文件系统上限 255 字节，中文 3 字节/字） */
+        if (out.length() > 60) {
+            out = out.substring(0, 60);
+        }
+        return out;
     }
 
     /** 已安装主题行（使用 / 删除） */
@@ -757,11 +787,21 @@ public final class BubbleStorePage {
         ImageView iv = new ImageView(ctx);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         if (bm != null) iv.setImageBitmap(bm);
-        row.addView(iv, new LinearLayout.LayoutParams(dp(ctx, 46), dp(ctx, 46)));
+        row.addView(iv, new LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)));
 
         LinearLayout mid = new LinearLayout(ctx);
         mid.setOrientation(1);
-        row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1f));
+        /*
+         * weight=1 会抢占剩余空间，但 LinearLayout 在总宽不足时
+         * 仍可能把「删除」按钮压扁。
+         * 这里给 mid 设 minWidth=0（允许压到很小），
+         * 让按钮优先拿到它们需要的宽度。
+         */
+        LinearLayout.LayoutParams midLp =
+                new LinearLayout.LayoutParams(0, -2, 1f);
+        mid.setMinimumWidth(0);
+        mid.setLayoutParams(midLp);
+        row.addView(mid, midLp);
         TextView name = new TextView(ctx);
         name.setText(info.name);
         name.setTextSize(12.5f);
@@ -784,7 +824,7 @@ public final class BubbleStorePage {
                     reload.run();
                 }
             }));
-            row.addView(smallBtn(ctx, "删", COLOR_WARN, new View.OnClickListener() {
+            row.addView(smallBtn(ctx, "删除", COLOR_WARN, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     BubbleTheme.uninstall(ctx, info.id);
@@ -830,8 +870,18 @@ public final class BubbleStorePage {
          * 改为：高度 WRAP_CONTENT + 按文本自动宽度，仅保证触控高度。
          */
         int h = dp(ctx, 32);
-        int padH = dp(ctx, 9);
+        int padH = dp(ctx, 8);
         btn.setPadding(padH, 0, padH, 0);
+        /*
+         * 最小宽度必须按"最长的按钮文案"算，否则会被裁字。
+         * 「删除」= 2 个 10.5sp 汉字 ≈ 2 × 11dp = 22dp
+         * padding 左右各 8dp = 16dp
+         * 合计 ≈ 38dp，但字符实际渲染宽度受字体影响，
+         * 留足余量取 56dp；同时 WRAP_CONTENT 允许更长文案自然撑开。
+         */
+        btn.setMinWidth(dp(ctx, 56));
+        /* 允许横向滚动（极端窄屏兜底），避免静默裁字 */
+        btn.setHorizontallyScrolling(true);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
         bg.setCornerRadius(dp(ctx, 6));
@@ -859,7 +909,7 @@ public final class BubbleStorePage {
         return lp;
     }
 
-    private static Bitmap decodeScaled(String path, int maxSide) {
+    static Bitmap decodeScaled(String path, int maxSide) {
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;

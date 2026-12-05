@@ -1612,6 +1612,17 @@ public final class UiPatcher {
     public static void patchBaseCell(java.lang.ClassLoader classLoader) {
         com.tencent.qqlitepro.hook.FakeMediaReceiver.init(classLoader);
         /*
+         * 长按消息菜单的 M3 改版。
+         * 逆向确认宿主有 momoi.mod.qqpro.hook.style.LongPressMenu.build(...)
+         * 返回 View（菜单根容器），after-hook 它即可整体改样式。
+         * 内部自带失败次数保护，装不上不影响其它功能。
+         */
+        try {
+            com.tencent.qqlitepro.skin.ChatMenuSkin.install(classLoader);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("长按菜单改版装载失败: " + t);
+        }
+        /*
          * ===== 消息气泡主题：hook 文字消息 cell 的绑定入口 =====
          *
          * 逆向确认宿主渲染路径（WatchTextItemCell.d）：
@@ -2021,6 +2032,109 @@ public final class UiPatcher {
     /** 布局修正缓存 key（widget.identityHash@loc） */
     private static volatile String sLayoutDone = "";
 
+    /**
+     * 判断一条消息 item 是不是「自己发的」。
+     *
+     * 交叉验证多个字段（任一命中即算自己）：
+     *   - msgRecord.senderUin    数字 uin
+     *   - msgRecord.senderUid    u_xxx 形式
+     *   - msgRecord.fromUid      部分消息类型（如回复/卡片）用这个
+     *   - msgItem.senderUid      item 层冗余字段
+     *   - msgItem.getSendType()  == 1 时也是自己（宿主内部约定）
+     *
+     * QqKernel.isSelfTarget() 已覆盖 uid / uin / uidToUin 转换，
+     * 直接用它能兼容"好友消息用 uid、群消息用 uin"的差异。
+     */
+    private static boolean isSelfMessageItem(Object msgItem) {
+        if (msgItem == null) {
+            return false;
+        }
+        try {
+            /* 取消息记录对象：字段名在不同版本可能是 d / msgRecord */
+            Object rec = null;
+            for (String f : new String[]{"d", "msgRecord", "a"}) {
+                try {
+                    Object v = de.robv.android.xposed.XposedHelpers
+                            .getObjectField(msgItem, f);
+                    if (v != null && v.getClass().getName().contains("MsgRecord")) {
+                        rec = v;
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            /* --- 从消息记录里取字段 --- */
+            if (rec != null) {
+                /* senderUid（字符串，u_xxx） */
+                String uid = strOfField(rec, "senderUid");
+                if (!uid.isEmpty()
+                        && com.tencent.qqlitepro.http.QqKernel.isSelfTarget(uid)) {
+                    return true;
+                }
+                /* fromUid（部分消息类型用这个） */
+                String fuid = strOfField(rec, "fromUid");
+                if (!fuid.isEmpty() && !"0".equals(fuid)
+                        && com.tencent.qqlitepro.http.QqKernel.isSelfTarget(fuid)) {
+                    return true;
+                }
+                /* senderUin（数字） */
+                long uin = longOfField(rec, "senderUin");
+                if (uin > 0) {
+                    String myUin = com.tencent.qqlitepro.http.QqKernel.selfUin();
+                    if (myUin != null && !myUin.isEmpty()
+                            && String.valueOf(uin).equals(myUin.trim())) {
+                        return true;
+                    }
+                }
+            }
+
+            /* --- 直接从 item 层取 --- */
+            String iuid = strOfField(msgItem, "senderUid");
+            if (!iuid.isEmpty()
+                    && com.tencent.qqlitepro.http.QqKernel.isSelfTarget(iuid)) {
+                return true;
+            }
+
+            /* --- 宿主的 sendType：1 = 自己发出 --- */
+            try {
+                Object st = de.robv.android.xposed.XposedHelpers
+                        .getObjectField(msgItem, "sendType");
+                if (st instanceof Number && ((Number) st).intValue() == 1) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 读字段并转字符串（字段不存在/为 null 返回空串） */
+    private static String strOfField(Object obj, String name) {
+        try {
+            Object v = de.robv.android.xposed.XposedHelpers.getObjectField(obj, name);
+            return v == null ? "" : String.valueOf(v).trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** 读字段并转 long（失败返回 0） */
+    private static long longOfField(Object obj, String name) {
+        try {
+            Object v = de.robv.android.xposed.XposedHelpers.getObjectField(obj, name);
+            if (v instanceof Number) {
+                return ((Number) v).longValue();
+            }
+            if (v != null) {
+                return Long.parseLong(String.valueOf(v).trim());
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
+    }
+
     private static boolean bubbleOnFast() {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - sBubbleOnAt < 2000L) {
@@ -2051,61 +2165,29 @@ public final class UiPatcher {
         return sBubbleExtraH;
     }
 
+    /**
+     * ===== 气泡高度补偿：已移除（2026-11-29）=====
+     *
+     * 旧实现给 WatchTextGroupWidget 的 onMeasure 结果强行 +10dp，
+     * 想给气泡图的圆角留视觉余量。
+     *
+     * 但实测造成两个问题：
+     *   1) 「回复消息」本身就有昵称行 + 引用块 + 正文，高度已经很高，
+     *      再 +10dp 后气泡被拉成细长条，观感极差
+     *   2) 用 MeasureSpec.EXACTLY 强制改高度，会让内部 layout 重新分配空间，
+     *      有时反而把文字挤压 / 出现空白
+     *
+     * 真正需要的是「padding」而不是「改测量结果」——
+     * applyBubbleLayout() 已经给 wrapper 设了 padV（上下各 7dp），
+     * 足够容纳圆角，无需额外补偿。
+     *
+     * 保留方法壳（不改调用方），内部改为空实现。
+     */
     private static void hookBubbleMeasure(java.lang.ClassLoader cl) {
-        try {
-            java.lang.Class<?> cls = java.lang.Class.forName(
-                    "com.tencent.watch.aio_impl.ui.widget.AIOCellGroupWidget",
-                    false, cl);
-            de.robv.android.xposed.XposedBridge.hookAllMethods(cls, "onMeasure",
-                    new de.robv.android.xposed.XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            /* 极致短路：主题没开直接返回（2s 缓存，无 IO） */
-                            if (!bubbleOnFast()) {
-                                return;
-                            }
-                            try {
-                                /*
-                                 * 只补偿文字气泡容器（WatchTextGroupWidget）。
-                                 * 基类 AIOCellGroupWidget 的 measure 会命中所有
-                                 * cell 类型（图/视频/语音…），全补会翻倍 measure 开销。
-                                 */
-                                Object self = param.thisObject;
-                                if (self == null || !self.getClass().getName()
-                                        .endsWith("WatchTextGroupWidget")) {
-                                    return;
-                                }
-                                android.view.View v = (android.view.View) self;
-                                /* 防重入：同一帧内不重复 measure */
-                                if (sInBubbleMeasure) {
-                                    return;
-                                }
-                                int extra = bubbleExtraH();
-                                int oldH = v.getMeasuredHeight();
-                                if (oldH <= 0 || extra <= 0) {
-                                    return;
-                                }
-                                sInBubbleMeasure = true;
-                                try {
-                                    v.measure(
-                                            android.view.View.MeasureSpec.makeMeasureSpec(
-                                                    v.getMeasuredWidth(),
-                                                    android.view.View.MeasureSpec.EXACTLY),
-                                            android.view.View.MeasureSpec.makeMeasureSpec(
-                                                    oldH + extra,
-                                                    android.view.View.MeasureSpec.EXACTLY));
-                                } finally {
-                                    sInBubbleMeasure = false;
-                                }
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                    });
-            com.tencent.qqlitepro.util.Log.i("气泡主题: 已 hook onMeasure 高度补偿");
-        } catch (Throwable t) {
-            com.tencent.qqlitepro.util.Log.w("气泡主题: onMeasure hook 失败 " + t);
-        }
+        com.tencent.qqlitepro.util.Log.i(
+                "气泡主题: onMeasure 高度补偿已停用（改用 wrapper padding）");
     }
+
 
     private static void applyBubbleLayout(android.content.Context ctx,
                                           Object widget,
@@ -2131,19 +2213,67 @@ public final class UiPatcher {
             if (wrapper instanceof android.view.ViewGroup) {
                 android.view.ViewGroup g = (android.view.ViewGroup) wrapper;
                 /*
-                 * 素材 128x112：横向安全区约 12%（尖角+圆角），纵向约 8%。
-                 * 按方向微调：左气泡左侧是尖角，右气泡右侧是尖角。
+                 * 素材 128x112，实际渲染到 ~40x88px（15dp 宽）。
+                 * 按比例换算安全区：
+                 *   横向尖角侧 ~12% → 16dp 偏大，缩到 12dp 更贴视觉
+                 *   另一侧圆角 ~5%  → 5dp
+                 *   纵向上下各 ~6%  → 5dp
+                 *
+                 * 旧实现 padVTop=0、padVBottom=8dp：
+                 *   顶部完全贴边（文字上缘压到气泡圆角），
+                 *   底部留 8dp 偏多 → 整体重心偏上，看着"上紧下松"。
+                 * 改为上下对称各 5dp，视觉居中。
                  */
-                int padTip = dp2(ctx, 16);
-                int padSide = dp2(ctx, 6);
-                int padVTop = 0;              /* 顶部不留：昵称/时间画在气泡外上方 */
-                int padVBottom = dp2(ctx, 8); /* 底部留：文字不能压到气泡下缘圆角 */
+                /*
+                 * ===== 修复「气泡主题下长文本被拉成细长条」=====
+                 *
+                 * 手表屏只有 160dp 宽，而旧的 padding 是：
+                 *   尖角侧 12dp + 圆角侧 5dp = 横向吃掉 17dp，
+                 * 再扣掉头像 44dp，文字实际可用只有 ~99dp。
+                 * 一句话 30 个汉字要换 7-8 行，气泡被纵向拉得很长。
+                 *
+                 * 现在按文本长度分档：
+                 *   短文本（≤8 字）保持原 padding，视觉最贴近素材；
+                 *   中等（9-20 字）收窄到 8dp/4dp；
+                 *   长文本（>20 字）进一步压到 6dp/3dp，把宽度让给文字。
+                 *
+                 * 另外纵向 padding 也按行数微调：单行 4dp、多行 3dp，
+                 * 避免多行时上下留白叠加显得空。
+                 */
+                int textLen = 0;
+                int lineCount = 1;
+                try {
+                    Object cw0 = de.robv.android.xposed.XposedHelpers
+                            .callMethod(widget, "getContentWidget", new Object[0]);
+                    if (cw0 instanceof android.widget.TextView) {
+                        CharSequence cs = ((android.widget.TextView) cw0).getText();
+                        textLen = cs == null ? 0 : cs.length();
+                        android.text.Layout lay = ((android.widget.TextView) cw0).getLayout();
+                        if (lay != null) {
+                            lineCount = Math.max(1, lay.getLineCount());
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                int padTip;
+                int padSide;
+                if (textLen <= 8) {
+                    padTip = dp2(ctx, 11);
+                    padSide = dp2(ctx, 5);
+                } else if (textLen <= 20) {
+                    padTip = dp2(ctx, 8);
+                    padSide = dp2(ctx, 4);
+                } else {
+                    padTip = dp2(ctx, 6);
+                    padSide = dp2(ctx, 3);
+                }
+                int padV = lineCount > 1 ? dp2(ctx, 3) : dp2(ctx, 4);
                 if (locationType == 0) {
                     /* 对方：左尖角 */
-                    g.setPadding(padTip, padVTop, padSide, padVBottom);
+                    g.setPadding(padTip, padV, padSide, padV);
                 } else {
                     /* 自己：右尖角 */
-                    g.setPadding(padSide, padVTop, padTip, padVBottom);
+                    g.setPadding(padSide, padV, padTip, padV);
                 }
             }
         } catch (Throwable ignored) {
@@ -2169,19 +2299,27 @@ public final class UiPatcher {
                         return;
                     }
                     /*
-                     * ===== 只对文字消息应用气泡主题 =====
+                     * ===== 决定哪些消息类型应用气泡 =====
                      *
-                     * 图片 / 视频 / 大表情消息的 widget 是
-                     * WatchPicGroupWidget 等（内容本身就是一张圆角图），
-                     * 如果再套一层气泡背景，会出现"图外面还有一圈黄泡"。
-                     * 只对 WatchTextGroupWidget（文字气泡容器）生效。
+                     * WatchTextGroupWidget   → 文字消息，必须套气泡
+                     * WatchPicGroupWidget    → 图片/大表情
+                     * WatchVideoGroupWidget  → 视频
                      *
-                     * 类名比较用 == 缓存的 endsWith 前缀判断（无字符串拼接）。
+                     * 媒体消息默认**不**套气泡（内容本身是一张图，
+                     * 外面再包一层会变成"图外面还有一圈泡"）。
+                     *
+                     * 但如果主题包**专门提供了媒体气泡**
+                     * （aio_user_pic_nor.9.png），就说明作者希望媒体消息也套，
+                     * 此时才应用（通常该图比文字气泡更薄，只做描边/圆角）。
                      */
                     String wn = widget.getClass().getName();
-                    if (!wn.endsWith("WatchTextGroupWidget")) {
+                    boolean isTextWidget = wn.endsWith("WatchTextGroupWidget");
+                    boolean isMediaWidget = wn.endsWith("WatchPicGroupWidget")
+                            || wn.endsWith("WatchVideoGroupWidget");
+                    if (!isTextWidget && !isMediaWidget) {
                         return;
                     }
+                    final boolean mediaMode = isMediaWidget;
                     android.content.Context ctx =
                             com.tencent.qqlitepro.cache.MsgCache.appContext();
                     if (ctx == null) {
@@ -2214,51 +2352,76 @@ public final class UiPatcher {
                      *
                      * 消息 item 在 hook 参数 args[1]（d 和 i 两个入口一致）。
                      */
+                    /*
+                     * ===== 取气泡方向（自己/对方）=====
+                     *
+                     * 历史坑：
+                     *   1) getLocationType() 在 bind 阶段恒返回 0（实测），不可用
+                     *   2) msgItem.h() 在部分机型/版本上抛异常或返回 null
+                     *   3) 只比 senderUin 时，有些消息 senderUin=0 只有 senderUid
+                     *      → 一律判成"对方"，表现为"自己的消息气泡跑到左边"
+                     *
+                     * 现在改为**多路交叉验证**，任一命中即判为自己：
+                     *   a) msgItem.h()              宿主官方判定
+                     *   b) msgRecord.senderUin      == 我的 uin
+                     *   c) msgRecord.senderUid      == 我的 uid
+                     *   d) msgRecord.fromUid        == 我的 uid（部分消息类型）
+                     *   e) msgItem.senderUid        （item 层直接有）
+                     *
+                     * QqKernel.isSelfTarget() 内部已覆盖 uid/uin/uidToUin 三种形态，
+                     * 直接复用它比自己写字符串比较更可靠。
+                     */
                     int loc = 0;
                     try {
                         Object msgItem = (param.args != null && param.args.length >= 2)
                                 ? param.args[1] : null;
                         if (msgItem != null) {
-                            /*
-                             * 双重判定（任一命中即算自己发的）：
-                             * 1) 宿主自己的 h() 方法（比较 senderUid/Uin 与当前登录）
-                             * 2) 我们自己的比较（msgRecord.senderUin == selfUin()）
-                             *    —— h() 在部分版本拿不到 runtime 会失败，
-                             *       用内核 senderUin 与模块缓存的 selfUin 兜底。
-                             */
-                            Object self = null;
+                            /* a) 宿主官方判定 */
+                            boolean self = false;
                             try {
-                                self = de.robv.android.xposed.XposedHelpers
+                                Object h = de.robv.android.xposed.XposedHelpers
                                         .callMethod(msgItem, "h", new Object[0]);
+                                if (Boolean.TRUE.equals(h)) {
+                                    self = true;
+                                }
                             } catch (Throwable ignored) {
                             }
-                            if (Boolean.TRUE.equals(self)) {
-                                loc = 1;
-                            } else {
-                                try {
-                                    Object rec = de.robv.android.xposed.XposedHelpers
-                                            .getObjectField(msgItem, "d");
-                                    long su = de.robv.android.xposed.XposedHelpers
-                                            .getLongField(rec, "senderUin");
-                                    String myUin =
-                                            com.tencent.qqlitepro.http.QqKernel.selfUin();
-                                    if (su > 0 && myUin != null
-                                            && String.valueOf(su).equals(myUin.trim())) {
-                                        loc = 1;
-                                    }
-                                } catch (Throwable ignored) {
-                                }
+                            /* b~e) 逐字段交叉验证 */
+                            if (!self) {
+                                self = isSelfMessageItem(msgItem);
                             }
+                            loc = self ? 1 : 0;
                         }
                     } catch (Throwable ignored) {
                     }
-                    android.graphics.drawable.Drawable d =
-                            com.tencent.qqlitepro.bubble.BubbleTheme
-                                    .getBubble(ctx, loc);
+                    android.graphics.drawable.Drawable d;
+                    if (mediaMode) {
+                        /* 媒体消息：只有在主题包提供媒体气泡时才套 */
+                        d = com.tencent.qqlitepro.bubble.BubbleTheme
+                                .getMediaBubble(ctx, loc);
+                    } else {
+                        d = com.tencent.qqlitepro.bubble.BubbleTheme
+                                .getBubble(ctx, loc);
+                    }
                     if (d == null) {
                         return;
                     }
                     wrapper.setBackground(d);
+                    if (mediaMode) {
+                        /*
+                         * 媒体消息套气泡后，图片本身会贴边，
+                         * 需要给 wrapper 一点内边距让图片"浮"在气泡里。
+                         * 同时不再动文字相关的布局（applyBubbleLayout 只处理文字）。
+                         */
+                        int pv = dp2(ctx, 5);
+                        int ph = dp2(ctx, 6);
+                        if (wrapper.getPaddingTop() != pv
+                                || wrapper.getPaddingBottom() != pv) {
+                            wrapper.setPadding(ph, pv, ph, pv);
+                        }
+                        /* 媒体消息没有文字颜色需求，直接返回 */
+                        return;
+                    }
                     /*
                      * ===== 布局修正（按 widget 实例缓存，避免每帧反射）=====
                      * padding / 昵称单行 / maxWidth 都是"设置一次即可"的属性。
@@ -2273,9 +2436,25 @@ public final class UiPatcher {
                                     .callMethod(widget, "getContentWidget", new Object[0]);
                             if (cw instanceof android.widget.TextView) {
                                 android.widget.TextView tv = (android.widget.TextView) cw;
+                                /*
+                                 * 文字最大宽度。
+                                 *
+                                 * 旧值 screenW - 44dp(头像) - 16dp(padding)
+                                 * 在 160dp 屏上 = 160-44-16 = 100dp ≈ 260px，
+                                 * 但气泡图本身还要占横向安全区（12dp 尖角+5dp 圆角），
+                                 * 实际可用 ~83dp，于是每行只能放 4-5 个汉字，
+                                 * 稍长一点的句子就换行 6-7 次 → 气泡被拉成细长条。
+                                 *
+                                 * 改成：screenW - 44(头像) - 12(尖角) - 5(圆角) - 4(余量)
+                                 * 让文字尽量占满气泡，行数自然减少。
+                                 */
                                 int screenW = ctx.getResources()
                                         .getDisplayMetrics().widthPixels;
-                                int avail = screenW - dp2(ctx, 44) - dp2(ctx, 16);
+                                int avail = screenW
+                                        - dp2(ctx, 44)   /* 头像 + 间距 */
+                                        - dp2(ctx, 12)   /* 尖角侧 padding */
+                                        - dp2(ctx, 5)    /* 圆角侧 padding */
+                                        - dp2(ctx, 4);   /* 余量 */
                                 if (avail > 0) {
                                     tv.setMaxWidth(avail);
                                 }
@@ -5138,8 +5317,38 @@ public final class UiPatcher {
                                     final boolean cancel = essenceState.booleanValue();
                                     final String err;
                                     if (cancel) {
-                                        err = com.tencent.qqlitepro.net.FeedbackApi
-                                                .removeEssence(gid, fMsgId);
+                                        /*
+                                         * ===== 修复「可以删除他人设置的精华」=====
+                                         *
+                                         * 长按菜单的「取消精华」原先不做任何归属判断，
+                                         * 任何人点一下就能删掉别人设的精华（越权）。
+                                         *
+                                         * 现在先查 markedBy：只有等于自己 QQ 号 / uid
+                                         * 才允许取消；否则提示并中止。
+                                         */
+                                        String by = com.tencent.qqlitepro.net.FeedbackApi
+                                                .essenceMarkedBy(gid, fMsgId);
+                                        String me = selfUinSafe();
+                                        String myUid = "";
+                                        try {
+                                            myUid = com.tencent.qqlitepro.http.QqKernel
+                                                    .selfUidPublic();
+                                        } catch (Throwable ignored) {
+                                        }
+                                        boolean mine = by != null && !by.trim().isEmpty()
+                                                && ((me != null && !me.isEmpty()
+                                                        && by.trim().equals(me.trim()))
+                                                    || (myUid != null && !myUid.isEmpty()
+                                                        && by.trim().equals(myUid.trim())));
+                                        com.tencent.qqlitepro.util.Log.i("精华权限(菜单): markedBy=" + by
+                                                + " me=" + me + " myUid=" + myUid
+                                                + " → " + (mine ? "本人" : "他人"));
+                                        if (!mine) {
+                                            err = "只能取消自己设置的精华";
+                                        } else {
+                                            err = com.tencent.qqlitepro.net.FeedbackApi
+                                                    .removeEssence(gid, fMsgId);
+                                        }
                                     } else {
                                         err = com.tencent.qqlitepro.net.FeedbackApi
                                                 .addEssenceDirect(gid, fMsgId, fSeq, fTime,
