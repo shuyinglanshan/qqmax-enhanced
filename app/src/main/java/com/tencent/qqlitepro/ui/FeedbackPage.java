@@ -158,7 +158,7 @@ public final class FeedbackPage {
             header.setGravity(16);
             TextView title = new TextView(ctx);
             title.setText("问题反馈");
-            title.setTextSize(18f);
+            title.setTextSize(16f);
             title.setTextColor(COLOR_TITLE);
             header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
             TextView close = new TextView(ctx);

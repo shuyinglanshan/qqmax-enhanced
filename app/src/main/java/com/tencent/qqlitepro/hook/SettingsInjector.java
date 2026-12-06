@@ -4919,7 +4919,33 @@ public final class SettingsInjector {
         } catch (Throwable ignored) {}
     }
 
-    /** 启动通知轮询（60 秒，幂等） */
+    /**
+     * 通知轮询：分级间隔 + 前后台感知。
+     *
+     * ============ 需求 ============
+     * 「新通知 Toast 在保证续航的前提下做到秒级响应」
+     *
+     * 旧实现：固定 60 秒一次，且不区分前后台 ——
+     *   前台等 60 秒才有提示（远谈不上秒级），
+     *   后台仍按同样频率请求（持续耗电与流量）。
+     *
+     * ============ 现在的策略 ============
+     *
+     *   前台可见   → 5 秒一次（秒级感知，且只在用户正在用的时候）
+     *   后台/息屏  → 60 秒一次（保证不太耗电，回来时也能追上）
+     *
+     * 判断依据：
+     *   - 屏幕是否亮（PowerManager.isInteractive）
+     *   - 宿主进程是否在前台（ActivityManager 的 runningAppProcesses
+     *     importaince == IMPORTANCE_FOREGROUND）
+     *   两者任一不满足就降频。
+     *
+     * 另外：请求本身有 15s 连接超时，网络差时不会堆积线程（单线程串行）。
+     */
+    private static final long POLL_FOREGROUND_MS = 5000L;
+    private static final long POLL_BACKGROUND_MS = 60000L;
+
+    /** 启动通知轮询（幂等，分级间隔） */
     private static void startNoticePolling(final android.content.Context ctx) {
         if (sPollingStarted) {
             return;
@@ -4939,7 +4965,12 @@ public final class SettingsInjector {
                             }
                             final int n = com.tencent.qqlitepro.net.FeedbackApi.fetchUnread(qq);
                             if (n >= 0) {
+                                final int prev = sUnread;
                                 sUnread = n;
+                                /* 新通知提示：数量增加时弹（首次拉取不弹） */
+                                if (prev >= 0 && n > prev) {
+                                    com.tencent.qqlitepro.util.EventToast.notice(n - prev);
+                                }
                                 h.post(new Runnable() {
                                     @Override
                                     public void run() {
@@ -4950,11 +4981,60 @@ public final class SettingsInjector {
                         } catch (Throwable ignored) {}
                     }
                 }, "notice-poll").start();
-                h.postDelayed(this, 60000L);
+                /* 按前后台决定下次间隔 */
+                h.postDelayed(this, isHostForeground(ctx)
+                        ? POLL_FOREGROUND_MS : POLL_BACKGROUND_MS);
             }
         };
         h.postDelayed(task, 3000L);
-        com.tencent.qqlitepro.util.Log.i("通知: 未读数轮询已启动（60s）");
+        com.tencent.qqlitepro.util.Log.i("通知: 未读数轮询已启动（前台 "
+                + (POLL_FOREGROUND_MS / 1000) + "s / 后台 "
+                + (POLL_BACKGROUND_MS / 1000) + "s）");
+    }
+
+    /**
+     * 宿主是否处于前台且屏幕点亮。
+     *
+     * 两个条件都满足才用高频轮询：
+     *   - 屏幕灭 → 用户看不到提示，高频纯属浪费
+     *   - 后台   → 同上
+     */
+    private static boolean isHostForeground(android.content.Context ctx) {
+        try {
+            /* 1) 屏幕是否点亮 */
+            android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(
+                    android.content.Context.POWER_SERVICE);
+            if (pm != null) {
+                boolean interactive = true;
+                if (android.os.Build.VERSION.SDK_INT >= 20) {
+                    interactive = pm.isInteractive();
+                } else {
+                    interactive = pm.isScreenOn();
+                }
+                if (!interactive) {
+                    return false;
+                }
+            }
+            /* 2) 宿主进程是否前台 */
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                java.util.List<android.app.ActivityManager.RunningAppProcessInfo> list =
+                        am.getRunningAppProcesses();
+                if (list != null) {
+                    for (android.app.ActivityManager.RunningAppProcessInfo p : list) {
+                        if (p == null || p.processName == null) continue;
+                        if (!p.processName.startsWith("com.tencent.qqlite")) continue;
+                        return p.importance
+                                == android.app.ActivityManager.RunningAppProcessInfo
+                                        .IMPORTANCE_FOREGROUND;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        /* 判断不出来时保守用高频（宁可多耗一点也要保证秒级提示） */
+        return true;
     }
 
     private static void renderMenu(android.content.Context context, android.view.ViewGroup viewGroup) {
@@ -9444,201 +9524,14 @@ public final class SettingsInjector {
 
     /**
      * 临时会话列表界面。
+    /*
+     * 旧版「临时会话列表」界面（openTempChatList / tempChatRow /
+     * reopenTempChatList 等，约 195 行）已删除。
      *
-     * 与 QQ 邮箱卡片同样的交互：会话列表里只保留一张汇总卡片，
-     * 点进来后在这个独立界面里查看、管理全部临时会话。
+     * 原因：它没有外部入口（只有自身内部的 reopen 调用），
+     * 属于死代码；功能已由 qqmax/TempChatPage 取代 ——
+     * 那一版有独立标题栏、未读角标，并用 peerUid 正确进入会话。
      */
-    public static void openTempChatList(android.content.Context context) {
-        try {
-            android.app.Dialog dialog = new android.app.Dialog(context);
-            dialog.requestWindowFeature(1);
-            dialog.setCanceledOnTouchOutside(true);
-
-            android.widget.ScrollView scroll = new android.widget.ScrollView(context);
-            scroll.setFillViewport(false);
-            android.widget.LinearLayout root = new android.widget.LinearLayout(context);
-            root.setOrientation(1);
-            root.setBackgroundColor(-15657960);
-            int pad = dp(context, 16.0f);
-            root.setPadding(pad, dp(context, 14.0f), pad, dp(context, 16.0f));
-
-            // 顶部标题栏
-            android.widget.LinearLayout header = new android.widget.LinearLayout(context);
-            header.setOrientation(0);
-            header.setGravity(16);
-            header.addView(text(context, "临时会话", TITLE, 17.0f, 3),
-                    new android.widget.LinearLayout.LayoutParams(0, -2, 1.0f));
-            android.widget.TextView close = text(context, "关闭", ACCENT, 13.0f, 17);
-            close.setPadding(dp(context, 10.0f), dp(context, 4.0f), 0, dp(context, 4.0f));
-            close.setClickable(true);
-            close.setOnClickListener(new android.view.View.OnClickListener() {
-                @Override
-                public void onClick(android.view.View v) {
-                    try {
-                        dialog.dismiss();
-                    } catch (java.lang.Throwable ignored) {
-                    }
-                }
-            });
-            header.addView(close);
-            root.addView(header, rootLp());
-
-            java.util.List<java.lang.Object[]> items = com.tencent.qqlitepro.http.QqKernel.tempChatSnapshot();
-            if (items.isEmpty()) {
-                android.widget.TextView empty = text(context, "暂无临时会话", HINT, 13.0f, 17);
-                empty.setPadding(0, dp(context, 27.0f), 0, dp(context, 27.0f));
-                root.addView(empty, rootLp());
-            } else {
-                root.addView(text(context, "共 " + items.size() + " 个", HINT, 12.0f, 3), withTop(context, 6.0f));
-                for (int i = 0; i < items.size(); i++) {
-                    root.addView(tempChatRow(context, dialog, items.get(i)), withTop(context, 8.0f));
-                }
-            }
-
-            scroll.addView(root);
-            dialog.setContentView(scroll);
-            if (dialog.getWindow() != null) {
-                android.view.WindowManager.LayoutParams attrs = dialog.getWindow().getAttributes();
-                attrs.width = (int) (context.getResources().getDisplayMetrics().widthPixels * 0.94f);
-                attrs.height = (int) (context.getResources().getDisplayMetrics().heightPixels * 0.80f);
-                dialog.getWindow().setAttributes(attrs);
-            }
-            dialog.show();
-        } catch (java.lang.Throwable th) {
-            com.tencent.qqlitepro.util.Log.w("打开临时会话列表失败: " + th);
-        }
-    }
-
-    /** 列表中单行临时会话 */
-    private static android.view.View tempChatRow(final android.content.Context context,
-                                                 final android.app.Dialog dialog,
-                                                 final java.lang.Object[] item) {
-        final java.lang.String peerUid = (java.lang.String) item[0];
-        java.lang.String name = (java.lang.String) item[1];
-        java.lang.String preview = (java.lang.String) item[2];
-        int unread = ((java.lang.Integer) item[3]).intValue();
-
-        android.widget.LinearLayout row = new android.widget.LinearLayout(context);
-        row.setOrientation(1);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(-14013129);
-        bg.setCornerRadius(dpLite(10.0f));
-        row.setBackground(bg);
-        row.setPadding(dp(context, 12.0f), dp(context, 10.0f), dp(context, 12.0f), dp(context, 10.0f));
-
-        // 第一行：名字 + 未读角标
-        android.widget.LinearLayout line1 = new android.widget.LinearLayout(context);
-        line1.setOrientation(0);
-        line1.setGravity(16);
-        java.lang.String title = (name == null || name.trim().isEmpty()) ? peerUid : name.trim();
-        if (com.tencent.qqlitepro.http.QqKernel.isTempChatTop(peerUid)) {
-            title = "↑ " + title;
-        }
-        line1.addView(text(context, title, TITLE, 14.5f, 3),
-                new android.widget.LinearLayout.LayoutParams(0, -2, 1.0f));
-        if (unread > 0) {
-            android.widget.TextView badge = text(context, unread > 99 ? "99+" : java.lang.String.valueOf(unread), -1, 11.0f, 17);
-            badge.setBackground(rounded(-11751600, 9.0f));
-            badge.setPadding(dp(context, 6.0f), dp(context, 1.0f), dp(context, 6.0f), dp(context, 1.0f));
-            badge.setMinWidth(dp(context, 18.0f));
-            line1.addView(badge);
-        }
-        row.addView(line1, rootLp());
-
-        // 第二行：预览
-        if (preview != null && !preview.trim().isEmpty()) {
-            android.widget.TextView pv = text(context, preview.trim(), SUB, 12.5f, 3);
-            pv.setSingleLine(true);
-            pv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            row.addView(pv, withTop(context, 5.0f));
-        }
-
-        // 第三行：操作
-        android.widget.LinearLayout ops = new android.widget.LinearLayout(context);
-        ops.setOrientation(0);
-        ops.setGravity(16);
-        boolean isTop = com.tencent.qqlitepro.http.QqKernel.isTempChatTop(peerUid);
-        boolean isDnd = com.tencent.qqlitepro.http.QqKernel.isTempChatDnd(peerUid);
-        ops.addView(rowAction(context, isTop ? "取消置顶" : "置顶", new java.lang.Runnable() {
-            @Override
-            public void run() {
-                com.tencent.qqlitepro.http.QqKernel.setTempChatTop(peerUid,
-                        !com.tencent.qqlitepro.http.QqKernel.isTempChatTop(peerUid));
-                reopenTempChatList(context, dialog);
-            }
-        }));
-        ops.addView(rowAction(context, isDnd ? "取消免打扰" : "免打扰", new java.lang.Runnable() {
-            @Override
-            public void run() {
-                com.tencent.qqlitepro.http.QqKernel.setTempChatDnd(peerUid,
-                        !com.tencent.qqlitepro.http.QqKernel.isTempChatDnd(peerUid));
-                reopenTempChatList(context, dialog);
-            }
-        }));
-        ops.addView(rowAction(context, "清除未读", new java.lang.Runnable() {
-            @Override
-            public void run() {
-                com.tencent.qqlitepro.http.QqKernel.setTempChatUnread(peerUid, 0);
-                reopenTempChatList(context, dialog);
-            }
-        }));
-        ops.addView(rowAction(context, "删除", new java.lang.Runnable() {
-            @Override
-            public void run() {
-                com.tencent.qqlitepro.http.QqKernel.forgetTempChat(peerUid);
-                reopenTempChatList(context, dialog);
-            }
-        }));
-        android.widget.LinearLayout.LayoutParams opsLp = rootLp();
-        opsLp.topMargin = dp(context, 9.0f);
-        row.addView(ops, opsLp);
-
-        // 点击整行进会话
-        row.setClickable(true);
-        row.setOnClickListener(new android.view.View.OnClickListener() {
-            @Override
-            public void onClick(android.view.View v) {
-                try {
-                    dialog.dismiss();
-                    com.tencent.qqlitepro.http.QqKernel.openTempChatSession(context, peerUid);
-                } catch (java.lang.Throwable th) {
-                    com.tencent.qqlitepro.util.Log.w("打开临时会话失败: " + th);
-                }
-            }
-        });
-        return row;
-    }
-
-    private static android.view.View rowAction(final android.content.Context context, java.lang.String label, final java.lang.Runnable action) {
-        android.widget.TextView tv = text(context, label, ACCENT, 12.0f, 17);
-        tv.setPadding(0, dp(context, 5.0f), dp(context, 14.0f), dp(context, 5.0f));
-        tv.setClickable(true);
-        tv.setOnClickListener(new android.view.View.OnClickListener() {
-            @Override
-            public void onClick(android.view.View v) {
-                try {
-                    action.run();
-                } catch (java.lang.Throwable th) {
-                    com.tencent.qqlitepro.util.Log.w("临时会话操作失败: " + th);
-                }
-            }
-        });
-        return tv;
-    }
-
-    /** 操作后刷新列表界面（关旧开新，保证数据最新） */
-    private static void reopenTempChatList(final android.content.Context context, final android.app.Dialog dialog) {
-        try {
-            dialog.dismiss();
-        } catch (java.lang.Throwable ignored) {
-        }
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new java.lang.Runnable() {
-            @Override
-            public void run() {
-                openTempChatList(context);
-            }
-        }, 120L);
-    }
 
     private static android.graphics.drawable.GradientDrawable rounded(int color, float radius) {
         android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();

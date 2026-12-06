@@ -58,7 +58,7 @@ public final class NoticePage {
             header.setGravity(16);
             TextView title = new TextView(ctx);
             title.setText("通知");
-            title.setTextSize(18f);
+            title.setTextSize(16f);
             title.setTextColor(COLOR_TITLE);
             header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 

@@ -121,7 +121,7 @@ public final class AddFriendVerifyHook {
             android.widget.TextView textView = new android.widget.TextView(activityCurrentActivity);
             textView.setText("好友验证");
             textView.setTextColor(-1);
-            textView.setTextSize(22.0f);
+            textView.setTextSize(16.0f);
             textView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             textView.setGravity(17);
             textView.setPadding(0, 0, 0, dp(activityCurrentActivity, 2.0f));

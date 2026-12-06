@@ -43,6 +43,11 @@ public final class SwipeSettingsOverlay {
     /** 触发滑动的最小距离（dp） */
     private static final float TRIGGER_DP = 28f;
 
+    /** dp 转 px */
+    private static int dp2(android.content.Context c, float dp) {
+        return (int) (dp * c.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
     private SwipeSettingsOverlay() {
     }
 
@@ -169,11 +174,11 @@ public final class SwipeSettingsOverlay {
                 if (dialog.getWindow() != null) {
                     android.view.WindowManager.LayoutParams a =
                             dialog.getWindow().getAttributes();
-                    a.width = -1;
-                    a.height = -1;
+                    a.width = dp2(ctx, 200);
+                    a.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
                     dialog.getWindow().setAttributes(a);
                     dialog.getWindow().setBackgroundDrawable(
-                            new android.graphics.drawable.ColorDrawable(0x88000000));
+                            new android.graphics.drawable.ColorDrawable(0x00000000));
                 }
                 dialog.show();
                 com.tencent.qqlitepro.util.Log.i("左滑入口: 已弹出增强模块设置按钮");

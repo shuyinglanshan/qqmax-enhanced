@@ -125,7 +125,7 @@ public final class AccountPicker {
         TextView title = new TextView(flowCtx);
         title.setText("切换账号");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(18);
+        title.setTextSize(16);
         card.addView(title);
 
         TextView sub = new TextView(flowCtx);
