@@ -337,6 +337,48 @@ public final class FeedbackPage {
                             + autoIdx + " kind=" + entries.get(autoIdx).kind);
                 }
             }
+
+            /*
+             * ---- 附带系统日志开关 ----
+             *
+             * 提交时会打包三段：崩溃日志 + 模块运行日志 + 系统 logcat。
+             * logcat 含较多环境信息（且抓取需要 1-2 秒），
+             * 默认关闭，由用户按需勾选。
+             */
+            TextView logcatRow = new TextView(ctx);
+            logcatRow.setTextSize(12.5f);
+            logcatRow.setPadding(dp(ctx, 8), dp(ctx, 10), dp(ctx, 8), dp(ctx, 6));
+            final Runnable syncLogcatText = new Runnable() {
+                @Override
+                public void run() {
+                    // 由外层再赋值，这里占位
+                }
+            };
+            logcatRow.setText(sWithLogcat[0]
+                    ? "☑ 附带系统日志（更利于定位）"
+                    : "☐ 附带系统日志（更利于定位）");
+            logcatRow.setTextColor(sWithLogcat[0] ? COLOR_ACCENT : COLOR_HINT);
+            logcatRow.setClickable(true);
+            logcatRow.setOnClickListener(new android.view.View.OnClickListener() {
+                @Override
+                public void onClick(android.view.View v) {
+                    sWithLogcat[0] = !sWithLogcat[0];
+                    ((TextView) v).setText(sWithLogcat[0]
+                            ? "☑ 附带系统日志（更利于定位）"
+                            : "☐ 附带系统日志（更利于定位）");
+                    ((TextView) v).setTextColor(sWithLogcat[0] ? COLOR_ACCENT : COLOR_HINT);
+                }
+            });
+            logCard.addView(logcatRow, lp());
+
+            /* 打包内容说明（让用户知道会上传什么） */
+            TextView packHint = new TextView(ctx);
+            packHint.setText("上传内容：崩溃日志 + 模块运行日志"
+                    + (sWithLogcat[0] ? " + 系统日志" : ""));
+            packHint.setTextSize(11f);
+            packHint.setTextColor(COLOR_HINT);
+            packHint.setPadding(dp(ctx, 8), 0, dp(ctx, 8), dp(ctx, 6));
+            logCard.addView(packHint, lp());
             body.addView(logCard, top(ctx, 10));
 
             /* 类型变化时显示/隐藏日志卡片 */
@@ -561,11 +603,19 @@ public final class FeedbackPage {
                             final java.io.File[] tmpFileRef = {null};
                             if (wantLog) {
                                 /*
-                                 * 只把"选中那条异常"写进临时日志文件（带 13 位毫秒时间戳），
-                                 * 不再上传整个 crash.log —— 体积小、隐私少、定位准。
+                                 * 完整日志包（崩溃日志 + 模块运行日志 + 系统 logcat）。
+                                 *
+                                 * 旧实现只上传「选中那一条异常」，信息量太少 ——
+                                 * 排查崩溃往往需要上下文（崩溃前后的模块日志、
+                                 * 系统 logcat 里的 AndroidRuntime 段）。
+                                 * LogBundle 把三段合并、各自限长、总量封顶，
+                                 * 既能定位问题又不会超出服务端 2MB 限制。
+                                 *
+                                 * 系统 logcat 是否附带由界面上的开关决定（读者隐私考虑）。
                                  */
-                                CrashLog.Entry pickEntry = entries.get(selEntry[0]);
-                                java.io.File tmp = CrashLog.writeTempEntryFile(pickEntry);
+                                String bundle = com.tencent.qqlitepro.util.LogBundle
+                                        .build(ctx, sWithLogcat[0]);
+                                java.io.File tmp = writeBundleFile(bundle);
                                 tmpFileRef[0] = tmp;
                                 logBytesRef[0] = readLogBytes(tmp);
                                 if (logBytesRef[0] != null) {
@@ -706,8 +756,34 @@ public final class FeedbackPage {
     /* ===================== 工具 ===================== */
 
     /** 读取崩溃日志为 UTF-8 纯文本字节（服务端要求） */
-    private static byte[] readLogBytes(java.io.File f) {
-        if (f == null) {
+    /** 「附带系统 logcat」开关（默认关：抓取较慢且含较多环境信息） */
+    private static final boolean[] sWithLogcat = {false};
+
+    /**
+     * 把日志包写进临时文件。
+     *
+     * 复用 CrashLog 的临时目录约定（应用私有 cache），
+     * 文件名带时间戳，避免并发提交互相覆盖。
+     */
+    private static java.io.File writeBundleFile(String text) {
+        try {
+            android.content.Context c = com.tencent.qqlitepro.util.Ctx.get();
+            if (c == null) return null;
+            java.io.File dir = new java.io.File(c.getCacheDir(), "feedback");
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            java.io.File f = new java.io.File(dir,
+                    "qqmax_bundle_" + System.currentTimeMillis() + ".txt");
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+            fos.write(text.getBytes("UTF-8"));
+            fos.close();
+            return f;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("反馈: 写日志包失败 " + t);
+            return null;
+        }
+    }
+
+    private static byte[] readLogBytes(java.io.File f) {        if (f == null) {
             return null;
         }
         java.util.ArrayList<java.io.File> one = new java.util.ArrayList<>();

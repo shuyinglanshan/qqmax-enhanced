@@ -36,19 +36,34 @@ import java.io.FileNotFoundException;
 public class UpdateFileProvider extends ContentProvider {
 
     public static final String AUTHORITY = "com.tencent.qqlitepro.fileprovider";
-    /** 与 file_paths 等价的逻辑目录名 */
+    /** filesDir/update */
     private static final String SEGMENT = "update";
+    /** getExternalFilesDir()/update */
+    private static final String SEGMENT_EXT = "extupdate";
 
     private File updateDir() {
         // 注意：getContext() 在 Xposed 注入宿主进程时指向宿主 Context，
         // 但本 Provider 由模块自己的进程/包提供，getContext() 即模块自身。
-        return new File(getContext().getFilesDir(), "update");
+        return new File(getContext().getFilesDir(), SEGMENT);
+    }
+
+    /** getExternalFilesDir()/update（下载逻辑的第二级回退） */
+    private File updateDirExt() {
+        File ext = getContext().getExternalFilesDir(null);
+        return ext == null ? null : new File(ext, SEGMENT);
     }
 
     /**
      * 把私有文件转成可对外授权的 content:// URI。
      *
-     * @throws IllegalArgumentException 文件不在 update 目录下
+     * 支持两个根目录（与下载逻辑的三级回退对应）：
+     *   filesDir/update            → content://.../update/<name>
+     *   getExternalFilesDir/update  → content://.../extupdate/<name>
+     *
+     * 第三个回退（Storage.dir 的公共目录）不在私有范围内，
+     * 无法通过 FileProvider 提供，此时抛异常让调用方走 file:// 兜底。
+     *
+     * @throws IllegalArgumentException 文件不在受支持的私有 update 目录下
      */
     public static Uri uriFor(File file) {
         if (file == null) {
@@ -58,7 +73,34 @@ public class UpdateFileProvider extends ContentProvider {
         if (name.contains("/") || name.contains("..")) {
             throw new IllegalArgumentException("非法文件名: " + name);
         }
-        return Uri.parse("content://" + AUTHORITY + "/" + SEGMENT + "/" + name);
+        String seg = segmentOf(file);
+        if (seg == null) {
+            throw new IllegalArgumentException("不在 FileProvider 支持的目录内: " + file);
+        }
+        return Uri.parse("content://" + AUTHORITY + "/" + seg + "/" + name);
+    }
+
+    /** 判断文件属于哪个根，返回对应路径段；不在任何根下返回 null */
+    private static String segmentOf(File file) {
+        try {
+            String path = file.getCanonicalPath();
+            android.content.Context c = com.tencent.qqlitepro.util.Ctx.get();
+            if (c != null) {
+                File internal = new File(c.getFilesDir(), SEGMENT);
+                if (path.startsWith(internal.getCanonicalPath() + File.separator)) {
+                    return SEGMENT;
+                }
+                File ext = c.getExternalFilesDir(null);
+                if (ext != null) {
+                    File e2 = new File(ext, SEGMENT);
+                    if (path.startsWith(e2.getCanonicalPath() + File.separator)) {
+                        return SEGMENT_EXT;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     @Override
@@ -118,7 +160,11 @@ public class UpdateFileProvider extends ContentProvider {
                 return null;
             }
             java.util.List<String> seg = uri.getPathSegments();
-            if (seg == null || seg.size() != 2 || !SEGMENT.equals(seg.get(0))) {
+            if (seg == null || seg.size() != 2) {
+                return null;
+            }
+            String which = seg.get(0);
+            if (!SEGMENT.equals(which) && !SEGMENT_EXT.equals(which)) {
                 return null;
             }
             String name = seg.get(1);
@@ -126,7 +172,10 @@ public class UpdateFileProvider extends ContentProvider {
                     || name.contains("/") || name.contains("..")) {
                 return null;
             }
-            File dir = updateDir();
+            File dir = SEGMENT_EXT.equals(which) ? updateDirExt() : updateDir();
+            if (dir == null) {
+                return null;
+            }
             File target = new File(dir, name);
             String base = dir.getCanonicalPath();
             String path = target.getCanonicalPath();

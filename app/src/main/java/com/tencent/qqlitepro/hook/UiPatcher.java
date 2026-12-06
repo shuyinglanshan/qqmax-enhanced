@@ -1790,7 +1790,42 @@ public final class UiPatcher {
                     if (fakeDetectDetectFake != null && fakeDetectDetectFake.fake) {
                         com.tencent.qqlitepro.hook.UiPatcher.applyFakeMark(view, strSafeString, fakeDetectDetectFake.badge, fakeDetectDetectFake.self, fakeDetectDetectFake.shard, fakeDetectDetectFake.index, fakeDetectDetectFake.count);
                         com.tencent.qqlitepro.hook.UiPatcher.scheduleShardCollect(true, fakeDetectDetectFake.path, fakeDetectDetectFake.shard, fakeDetectDetectFake.collectKey);
+                        /*
+                         * 伪图片渲染时**立即**挂下载还原入口。
+                         *
+                         * 用户反馈：接收端要先点开图片、等它加载完，
+                         * 描边和长按菜单里的下载按钮才出现 ——
+                         * 这期间它看起来就是普通图片。
+                         *
+                         * 原因：伪装信息写在文件内容里（PNG 的 MAGIC 段），
+                         * 文件没下载时 parseOriginalInfo 直接返回 null。
+                         * 这里在识别成功后立刻把 FileInfoUI 缓存下来，
+                         * 长按菜单打开时就能直接命中，不必再等。
+                         */
+                        try {
+                            com.tencent.qqlitepro.hook.UiPatcher.FileInfoUI pre =
+                                    com.tencent.qqlitepro.hook.UiPatcher.detectFakeFile(obj2);
+                            if (pre != null) {
+                                com.tencent.qqlitepro.hook.UiPatcher
+                                        .cacheFakeFileInfo(strSafeString, pre);
+                            }
+                        } catch (Throwable ignored) {
+                        }
                     } else {
+                        /*
+                         * 未识别成伪媒体：**主动请求原图**。
+                         *
+                         * 接收端消息刚到时只有缩略图/压缩图，
+                         * 原文件（含伪装信息）还没下载，所以识别必然失败。
+                         * 之前只能等用户点开图片才触发下载，
+                         * 于是「必须先点一下才有描边和下载按钮」。
+                         *
+                         * 这里在渲染阶段就下发一次 getRichMediaElement 请求
+                         * （requestOriginal 内部有 elementId 去重，不会重复下载），
+                         * 下载完成后宿主会重新 bind，届时即可正常识别。
+                         */
+                        com.tencent.qqlitepro.hook.UiPatcher
+                                .requestOriginalForDetect(obj2, obj, strSafeString);
                         com.tencent.qqlitepro.hook.UiPatcher.restoreFakeVoiceMark(view);
                         if (com.tencent.qqlitepro.hook.UiPatcher.PIC_STRUCTURE_DUMPED.add(strSafeString)) {
                             com.tencent.qqlitepro.hook.UiPatcher.dumpPicElement(obj2);
@@ -2409,17 +2444,39 @@ public final class UiPatcher {
                     wrapper.setBackground(d);
                     if (mediaMode) {
                         /*
-                         * 媒体消息套气泡后，图片本身会贴边，
-                         * 需要给 wrapper 一点内边距让图片"浮"在气泡里。
-                         * 同时不再动文字相关的布局（applyBubbleLayout 只处理文字）。
+                         * ===== 图片气泡「完美包裹」（按九宫格安全区算 padding）=====
+                         *
+                         * 旧实现写死 6dp/5dp —— 而素材的实际安全区并不固定：
+                         *   aio_user_bg_nor.9.png 为 128x112，xDivs=[74,75]、yDivs=[57,58]
+                         *   即左侧尖角区 74px 宽、上下各 57px 高（按原图比例）。
+                         * 写死 padding 会让图片在某些主题下压住圆角/尖角，
+                         * 看起来「气泡没包住图」。
+                         *
+                         * 这里按素材比例换算：只在**非尖角侧**留出圆角安全区，
+                         * 尖角侧按比例留（尖角本身是装饰，图片不能盖住）。
                          */
-                        int pv = dp2(ctx, 5);
-                        int ph = dp2(ctx, 6);
-                        if (wrapper.getPaddingTop() != pv
-                                || wrapper.getPaddingBottom() != pv) {
-                            wrapper.setPadding(ph, pv, ph, pv);
+                        int[] safe = com.tencent.qqlitepro.bubble.BubbleTheme
+                                .mediaSafePadding(ctx);
+                        int left, top, right, bottom;
+                        if (safe != null && safe.length >= 4) {
+                            left = safe[0];
+                            top = safe[1];
+                            right = safe[2];
+                            bottom = safe[3];
+                        } else {
+                            /* 无九宫格数据时的保守值 */
+                            left = dp2(ctx, 6);
+                            top = dp2(ctx, 5);
+                            right = dp2(ctx, 6);
+                            bottom = dp2(ctx, 5);
                         }
-                        /* 媒体消息没有文字颜色需求，直接返回 */
+                        if (loc == 0) {
+                            /* 对方：左尖角，左侧多留 */
+                            wrapper.setPadding(left, top, right, bottom);
+                        } else {
+                            /* 自己：右尖角（镜像），右侧多留 */
+                            wrapper.setPadding(right, top, left, bottom);
+                        }
                         return;
                     }
                     /*
@@ -2463,6 +2520,41 @@ public final class UiPatcher {
                         }
                         sLayoutDone = layoutKey;
                     }
+                    /*
+                     * ===== 气泡与文字宽度对齐（修复文字溢出气泡）=====
+                     *
+                     * 原来的 bug：wrapper 的尺寸没跟随内容，
+                     * 而 padding 是按「假设的」气泡宽度算的，
+                     * 于是文字换行后宽度不受控，右侧会戳出气泡背景。
+                     *
+                     * 修法：把 wrapper 的 LayoutParams 宽度改成 WRAP_CONTENT，
+                     * 让背景（气泡图）严格包住内容；内容自身用 maxWidth 兜底防溢出。
+                     */
+                    try {
+                        android.view.ViewGroup.LayoutParams lp = wrapper.getLayoutParams();
+                        if (lp != null && lp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                            lp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                            wrapper.setLayoutParams(lp);
+                        }
+                        /*
+                         * 文字侧：单行不给固定宽度（让它自然测量），
+                         * 但要限制最大宽度，防止长文本把气泡撑出屏幕。
+                         */
+                        Object cwW = de.robv.android.xposed.XposedHelpers
+                                .callMethod(widget, "getContentWidget", new Object[0]);
+                        if (cwW instanceof android.widget.TextView) {
+                            android.widget.TextView tvW = (android.widget.TextView) cwW;
+                            /* 允许按内容自适应，不再被父容器的 match_parent 拉伸 */
+                            android.view.ViewGroup.LayoutParams tlp = tvW.getLayoutParams();
+                            if (tlp != null
+                                    && tlp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                                tlp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                                tvW.setLayoutParams(tlp);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+
                     /* 文字颜色（每帧都要设，成本低） */
                     try {
                         Object cw = de.robv.android.xposed.XposedHelpers
@@ -4181,6 +4273,58 @@ public final class UiPatcher {
     }
 
     /* JADX INFO: Access modifiers changed from: private */
+    /**
+     * 渲染阶段主动请求原图，好让后续能识别出伪装信息。
+     *
+     * 为什么要提前请求：
+     *   伪装信息写在原文件的 PNG MAGIC 段里，缩略图/压缩图没有这段数据，
+     *   所以接收端在消息刚到达、原文件还没下载时必然识别失败，
+     *   表现为「必须先点开图片、等加载完才出现描边和下载入口」。
+     *
+     * requestOriginal 内部对 elementId 做了去重（REQUESTED 集合），
+     * 反复调用不会重复下载，可以放心在每次 bind 时调。
+     */
+    public static void requestOriginalForDetect(Object msgRecord, Object view,
+                                                String msgId) {
+        try {
+            if (msgRecord == null) return;
+            /* 只在「可能是图片消息」时请求，避免对每条消息都发下载 */
+            Object pic = objField(msgRecord, "picElement");
+            if (pic == null) {
+                Object rw = objField(msgRecord, "richMediaElement");
+                if (rw == null) return;
+                pic = rw;
+            }
+            com.tencent.qqlitepro.hook.FakeMediaReceiver.requestOriginal(
+                    msgRecord, pic, false);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("伪媒体: 预请求原图失败 " + t);
+        }
+    }
+
+    /** 渲染时预探测到的伪装文件信息：msgId -> FileInfoUI */    /** 渲染时预探测到的伪装文件信息：msgId -> FileInfoUI */
+    private static final java.util.Map<String, FileInfoUI> FAKE_INFO_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, FileInfoUI>();
+
+    /** 渲染阶段缓存探测结果，长按菜单打开时直接命中，省一次扫描 */
+    public static void cacheFakeFileInfo(String msgId, FileInfoUI info) {
+        if (msgId == null || info == null) return;
+        try {
+            FAKE_INFO_CACHE.put(msgId, info);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 取渲染阶段缓存的探测结果（可能为 null） */
+    public static FileInfoUI cachedFakeFileInfo(String msgId) {
+        if (msgId == null) return null;
+        try {
+            return FAKE_INFO_CACHE.get(msgId);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static com.tencent.qqlitepro.hook.UiPatcher.FileInfoUI detectFakeFile(java.lang.Object obj) {
         java.lang.Object objObjField;
         java.util.List<java.lang.String> listFindAllMediaPaths;
@@ -5068,7 +5212,12 @@ public final class UiPatcher {
                 sb2.append(z);
                 com.tencent.qqlitepro.util.Log.i(sb2.toString());
                 try {
-                    com.tencent.qqlitepro.hook.UiPatcher.FileInfoUI fileInfoUIDetectFakeFile = com.tencent.qqlitepro.hook.UiPatcher.detectFakeFile(obj2);
+                    /* 优先用渲染阶段缓存的结果，省一次全量扫描（明显更快） */
+                    com.tencent.qqlitepro.hook.UiPatcher.FileInfoUI fileInfoUIDetectFakeFile =
+                            com.tencent.qqlitepro.hook.UiPatcher.cachedFakeFileInfo(strSafeString);
+                    if (fileInfoUIDetectFakeFile == null) {
+                        fileInfoUIDetectFakeFile = com.tencent.qqlitepro.hook.UiPatcher.detectFakeFile(obj2);
+                    }
                     if (fileInfoUIDetectFakeFile == null) {
                         com.tencent.qqlitepro.util.Log.i("菜单hook: 非伪装文件，跳过还原入口 msgId=" + strSafeString);
                     } else if (fileInfoUIDetectFakeFile.channel == 1) {

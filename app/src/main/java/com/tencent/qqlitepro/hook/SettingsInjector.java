@@ -36,6 +36,8 @@ public final class SettingsInjector {
     private static final int PAGE_BETA = 78;
     /** 消息气泡主题（虚拟页，Dialog 实现） */
     private static final int PAGE_BUBBLE = 79;
+    /** 临时会话总览（自建页） */
+    private static final int PAGE_TEMP_CHAT = 80;
     private static final int PAGE_PLUGIN = 13;
     private static final int PAGE_PORT = 3;
     private static final int PAGE_QZDYNAMIC = 15;
@@ -162,7 +164,6 @@ public final class SettingsInjector {
         }
     }
 
-    /** 门禁状态 + 刷新按钮：加入群后点一下即可立即检测并注入 */
     /* ==================== 群聊消息数据（近 N 天消息总数 + 发言排行榜 + 截图发送） ==================== */
     private static volatile android.widget.EditText sStatDays;
 
@@ -1709,8 +1710,7 @@ public final class SettingsInjector {
                         sEtaLastFetched = -1;
                         sEtaLastAt = 0L;
                         stopBtn.setVisibility(android.view.View.VISIBLE);
-                        resultView.setText("已加载:0 条\n预计完成时间: 正在计算…");
-
+                        /* 只保留一条：原代码连写两次 setText，前一行是废代码 */
                         resultView.setText("已加载:0 条\n命中:0 条\n预计完成: 计算中…");
 
                         /*
@@ -2387,61 +2387,16 @@ public final class SettingsInjector {
     }
 
 
-    private static void addGateStatusRow(final android.content.Context context, android.view.ViewGroup viewGroup) {
-        try {
-            boolean passed = com.tencent.qqlitepro.MainHook.isGroupPassed();
-            android.widget.LinearLayout card = new android.widget.LinearLayout(context);
-            card.setOrientation(1);
-            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-            bg.setColor(-14013129);
-            bg.setCornerRadius(dpLite(10.0f));
-            card.setBackground(bg);
-            int p = dp(context, 12);
-            card.setPadding(p, p, p, p);
+    /*
+     * addGateStatusRow 已删除（官方群门禁整体移除）。
+     *
+     * 原方法在基础设置页渲染一张「官方群状态：已加入 / 未检测到」卡片，
+     * 外加「立即检测」按钮，点击调 MainHook.recheckGroupNow()。
+     * 门禁移除后 isGroupPassed() 恒为 true，这张卡片恒显示「已加入」，
+     * 按钮点了也只会走死逻辑，属于误导性 UI。
+     * 且该方法**没有任何调用点**（纯死代码），一并清除。
+     */
 
-            android.widget.TextView st = text(context,
-                    passed ? "官方群状态：已加入（功能已注入）" : "官方群状态：未检测到（仅保留设置入口）",
-                    passed ? -11751600 : -1739917, 13.5f, 3);
-            card.addView(st, rootLp());
-
-            android.widget.TextView tip = text(context,
-                    passed ? "若功能异常或已退群，可点「立即检测」重新校验（会忽略本地缓存）"
-                           : "加入官方群后点「立即检测」，无需重启宿主即可注入",
-                    HINT, 12.0f, 3);
-            tip.setLineSpacing(dp(context, 3), 1.0f);
-            android.widget.LinearLayout.LayoutParams tipLp = rootLp();
-            tipLp.topMargin = dp(context, 5);
-            card.addView(tip, tipLp);
-
-            android.widget.TextView btn = text(context, "立即检测", -1, 13.5f, 17);
-            android.graphics.drawable.GradientDrawable bb = new android.graphics.drawable.GradientDrawable();
-            bb.setColor(-11751600);
-            bb.setCornerRadius(dpLite(18.0f));
-            btn.setBackground(bb);
-            btn.setPadding(0, dp(context, 9), 0, dp(context, 9));
-            btn.setClickable(true);
-            btn.setOnClickListener(new android.view.View.OnClickListener() {
-                @Override
-                public void onClick(android.view.View v) {
-                    try {
-                        toast(context, "正在重新检测官方群…");
-                        com.tencent.qqlitepro.MainHook.recheckGroupNow();
-                    } catch (java.lang.Throwable th) {
-                        com.tencent.qqlitepro.util.Log.w("刷新门禁失败: " + th);
-                    }
-                }
-            });
-            android.widget.LinearLayout.LayoutParams btnLp = rootLp();
-            btnLp.topMargin = dp(context, 9);
-            card.addView(btn, btnLp);
-
-            android.widget.LinearLayout.LayoutParams cardLp = rootLp();
-            cardLp.topMargin = dp(context, 8);
-            viewGroup.addView(card, cardLp);
-        } catch (java.lang.Throwable th) {
-            com.tencent.qqlitepro.util.Log.w("构建门禁状态行失败: " + th);
-        }
-    }
 
     /* JADX INFO: Access modifiers changed from: private */
     public static int fwColor(int i) {
@@ -3377,6 +3332,22 @@ public final class SettingsInjector {
                     com.tencent.qqlitepro.hook.SettingsInjector.registerBackInvoke(activity);
                     if (this.val$isCreate) {
                         com.tencent.qqlitepro.hook.SettingsInjector.sSettingsActRef = new java.lang.ref.WeakReference(activity);
+                        /*
+                         * 修复宿主设置页「内容不足一屏时下方大片空白」。
+                         *
+                         * 官方 SettingsActivity 用 fillViewport=true 的 ScrollView
+                         * 承载分类列表，内容短时会被拉伸到满屏，
+                         * 底部出现整块纯色空区（实测截图为半屏黑）。
+                         * 这里在布局完成后把该 ScrollView 的 fillViewport 关掉。
+                         */
+                        new android.os.Handler(android.os.Looper.getMainLooper())
+                                .postDelayed(new java.lang.Runnable() {
+                                    @Override
+                                    public void run() {
+                                        com.tencent.qqlitepro.hook.SettingsInjector
+                                                .normalizeHostSettingsLayout(activity);
+                                    }
+                                }, 120L);
                         if (com.tencent.qqlitepro.hook.SettingsInjector.sPendingCategoryJump) {
                             com.tencent.qqlitepro.hook.SettingsInjector.sPendingCategoryJump = false;
                             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new com.tencent.qqlitepro.hook.SettingsInjector$4$$ExternalSyntheticLambda0(activity), 300L);
@@ -4652,11 +4623,12 @@ public final class SettingsInjector {
         if (method.getName().equals("invoke")) {
             java.lang.Object obj3 = (objArr == null || objArr.length <= 0) ? null : objArr[0];
             if (obj3 != null) {
-                if (!com.tencent.qqlitepro.MainHook.isGroupPassed()) {
-                    toastNotInGroup(obj3);
-                } else {
-                    buildMenu(obj3, i, obj);
-                }
+                /*
+                 * 官方群门禁已整体移除：不再做任何群成员校验，
+                 * 直接渲染模块主菜单。
+                 * （原来这里会判断 isGroupPassed()，未通过时弹提示且不渲染。）
+                 */
+                buildMenu(obj3, i, obj);
             }
         } else if (method.getName().equals("toString")) {
             return "EnhancedModuleSettings";
@@ -4667,28 +4639,132 @@ public final class SettingsInjector {
         return method.getReturnType() == java.lang.Integer.TYPE ? 0 : null;
     }
 
-    private static void toastNotInGroup(java.lang.Object obj) {
-        android.content.Context context = null;
+    /**
+     * 关掉宿主设置页 ScrollView 的 fillViewport，消除底部大片空白。
+     *
+     * 只改 fillViewport 这一个属性，不动宿主的布局层级，
+     * 对宿主其它页面无副作用（这些 ScrollView 内容通常都超过一屏）。
+     */
+    public static void normalizeHostSettingsLayout(android.app.Activity activity) {
+        if (activity == null) return;
         try {
-            android.view.ViewGroup viewGroupScopeGroup = scopeGroup(obj);
-            if (viewGroupScopeGroup != null) {
-                context = viewGroupScopeGroup.getContext();
+            android.view.View root = activity.getWindow() == null
+                    ? null : activity.getWindow().getDecorView();
+            if (root == null) return;
+            int fixed = fixFillViewport(root, 0);
+            int wrapped = fixContentHeight(root, 0);
+            if (fixed > 0 || wrapped > 0) {
+                com.tencent.qqlitepro.util.Log.i("设置页: 关闭 fillViewport=" + fixed
+                        + " 处，内容高度改 WRAP_CONTENT=" + wrapped + " 处");
             }
-        } catch (java.lang.Throwable unused) {
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("设置页: normalize 失败 " + t);
         }
-        if (context == null) {
-            return;
+    }
+
+    /** 递归关闭 fillViewport，返回处理个数 */
+    private static int fixFillViewport(android.view.View v, int depth) {
+        if (v == null || depth > 12) return 0;
+        int n = 0;
+        if (v instanceof android.widget.ScrollView) {
+            android.widget.ScrollView sv = (android.widget.ScrollView) v;
+            if (sv.isFillViewport()) {
+                sv.setFillViewport(false);
+                n++;
+            }
         }
-        long jCurrentTimeMillis = java.lang.System.currentTimeMillis();
-        if (jCurrentTimeMillis - sNotInGroupToastAt < 1500) {
-            return;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                n += fixFillViewport(g.getChildAt(i), depth + 1);
+            }
         }
-        sNotInGroupToastAt = jCurrentTimeMillis;
-        toast(context, com.tencent.qqlitepro.MainHook.NOT_IN_GROUP_TIP);
+        return n;
+    }
+
+    /**
+     * 把 ScrollView 的**直接内容子 View** 高度改成 WRAP_CONTENT。
+     *
+     * 只关 fillViewport 还不够：宿主的内容容器本身是 MATCH_PARENT，
+     * 仍会被拉到满屏高度（实测 LinearLayout y=0..468 h=468），
+     * 于是列表下方留出一整块同色空白。
+     * 这里只改 ScrollView 的第一个子 View —— 那是内容容器，
+     * 改它不会影响宿主任何交互逻辑。
+     */
+    private static int fixContentHeight(android.view.View v, int depth) {
+        if (v == null || depth > 12) return 0;
+        int n = 0;
+        if (v instanceof android.widget.ScrollView) {
+            android.widget.ScrollView sv = (android.widget.ScrollView) v;
+            if (sv.getChildCount() > 0) {
+                android.view.View child = sv.getChildAt(0);
+                android.view.ViewGroup.LayoutParams lp = child.getLayoutParams();
+                if (lp != null
+                        && lp.height != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                    lp.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                    child.setLayoutParams(lp);
+                    n++;
+                }
+            }
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                n += fixContentHeight(g.getChildAt(i), depth + 1);
+            }
+        }
+        return n;
     }
 
     private static android.view.ViewGroup scopeGroup(java.lang.Object obj) throws java.lang.Throwable {
         return (android.view.ViewGroup) obj.getClass().getMethod("getGroup", new java.lang.Class[0]).invoke(obj, new java.lang.Object[0]);
+    }
+
+    /**
+     * 让页面容器按内容高度排版，消除底部空白。
+     *
+     * 宿主的 SettingsActivity 用一个 fillViewport=true 的 ScrollView 包住
+     * 我们注入的容器。fillViewport 的语义是「内容不足一屏时拉伸到一屏」，
+     * 于是短页面（主菜单滚到底、关于页、下载管理页等）下方会出现大片纯色空白。
+     *
+     * 处理方式（逐级向上找）：
+     *   1) 容器自身 LayoutParams 高度改为 WRAP_CONTENT；
+     *   2) 向上找最近的 ScrollView，若 fillViewport=true 则关掉；
+     *   3) 若该 ScrollView 的外层还有 LinearLayout 用 weight 撑高，
+     *      把它的高度也改成 WRAP_CONTENT，否则关掉 fillViewport 仍然会留白。
+     */
+    private static void normalizeContainerHeight(android.view.ViewGroup container) {
+        try {
+            android.view.ViewGroup.LayoutParams lp = container.getLayoutParams();
+            if (lp != null && lp.height != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                lp.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                container.setLayoutParams(lp);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            /* 向上最多找 5 层，定位承载内容的 ScrollView */
+            android.view.ViewParent p = container.getParent();
+            for (int depth = 0; depth < 5 && p != null; depth++) {
+                if (p instanceof android.widget.ScrollView) {
+                    android.widget.ScrollView sv = (android.widget.ScrollView) p;
+                    if (sv.isFillViewport()) {
+                        sv.setFillViewport(false);
+                    }
+                    /*
+                     * ScrollView 自身若被 weight 拉满高度，空白仍在，
+                     * 这里不动它的高度 —— ScrollView 满高是必要的（否则不能滚），
+                     * 真正要治的是「内容被拉伸」，fillViewport=false 已解决。
+                     */
+                    break;
+                }
+                if (!(p instanceof android.view.View)) {
+                    break;
+                }
+                p = ((android.view.View) p).getParent();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void buildMenu(java.lang.Object obj, int i, java.lang.Object obj2) {
@@ -4793,7 +4869,15 @@ public final class SettingsInjector {
                         if (n < 0) {
                             return;
                         }
+                        final int prev = sUnread;
                         sUnread = n;
+                        /*
+                         * 新通知提示：仅在数量「增加」时弹 Toast。
+                         * 首次拉取（prev == -1）不弹，避免一进 app 就提示历史未读。
+                         */
+                        if (prev >= 0 && n > prev) {
+                            com.tencent.qqlitepro.util.EventToast.notice(n - prev);
+                        }
                         new android.os.Handler(android.os.Looper.getMainLooper())
                                 .post(new Runnable() {
                                     @Override
@@ -4875,6 +4959,26 @@ public final class SettingsInjector {
 
     private static void renderMenu(android.content.Context context, android.view.ViewGroup viewGroup) {
         viewGroup.removeAllViews();
+        /*
+         * 修复「主菜单下方大片空白」：
+         *
+         * 宿主的设置页把我们的容器塞进一个 fillViewport=true 的 ScrollView 里。
+         * 当内容高度小于视口时，fillViewport 会把子 View 拉到满屏，
+         * 于是最后一屏底部出现一整块空白（实测截图为半屏纯黑）。
+         *
+         * 这里把容器自身的 LayoutParams 高度改成 WRAP_CONTENT，
+         * 让 ScrollView 按内容真实高度排版，不再强行撑满。
+         * 宽度保持 MATCH_PARENT，否则会变成窄条。
+         */
+        try {
+            android.view.ViewGroup.LayoutParams lp = viewGroup.getLayoutParams();
+            if (lp != null
+                    && lp.height != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                lp.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                viewGroup.setLayoutParams(lp);
+            }
+        } catch (Throwable ignored) {
+        }
         /* 顶部：标题 + 右上角通知按钮（带红点） */
         viewGroup.addView(menuHeader(context));
         addDivider(viewGroup);
@@ -4904,6 +5008,15 @@ public final class SettingsInjector {
          * 卡片本身点击后进入 PAGE_MAIL（邮箱管理页）。 */
         /* 需求：消息气泡放在「QQ 动态」与「关于模块」之间 */
         viewGroup.addView(navRow(context, "消息气泡", "气泡商店 / 已下载 / 恢复默认", 79));
+        addDivider(viewGroup);
+        /*
+         * 临时会话总览页。
+         *
+         * 从「拓展功能」移到这里 —— 它属于会话侧功能，
+         * 放在模块主菜单更符合用户预期。
+         */
+        viewGroup.addView(navRow(context, "临时会话", "查看全部临时会话并进入聊天", 80));
+        addDivider(viewGroup);
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "关于模块", "版本 / 作者 / 官方群聊", 4));
         addDivider(viewGroup);
@@ -4983,6 +5096,15 @@ public final class SettingsInjector {
             clearMailSendState();
         }
         sCurrentPage = i;
+        /*
+         * 统一修复「页面下方大片空白」：
+         *
+         * 宿主的设置页用 fillViewport=true 的 ScrollView 承载我们的容器，
+         * 内容不足一屏时会被强行拉伸到满屏，底部出现整块空白。
+         * 所有页面（主菜单 + 各子页）都经过 openPage，因此在这里改一次即可，
+         * 免得每个 buildXxx 里重复设置。
+         */
+        normalizeContainerHeight(viewGroup);
         android.content.Context context = viewGroup.getContext();
         viewGroup.removeAllViews();
         switch (i) {
@@ -5007,6 +5129,16 @@ public final class SettingsInjector {
                 break;
             case PAGE_BUBBLE:
                 com.tencent.qqlitepro.bubble.BubbleStorePage.show(context);
+                break;
+            case PAGE_TEMP_CHAT:
+                /*
+                 * 临时会话总览：用独立全屏 Dialog 展示。
+                 * 它是会话侧功能，放在模块主菜单更符合预期。
+                 */
+                com.tencent.qqlitepro.qqmax.TempChatPage.show(context);
+                /* 打开后把当前页复位，避免返回时仍停在该"虚拟页" */
+                sCurrentPage = 0;
+                renderMenu(context, viewGroup);
                 break;
             case 4:
             case 14:
@@ -5356,12 +5488,12 @@ public final class SettingsInjector {
         addDivider(viewGroup);
         viewGroup.addView(section(context, "群公告"));
         viewGroup.addView(switchRow(context, "去除群公告加载数量限制",
-                "全量拉取群公告（hook fetch/flatten/downloadImage）。若点击公告闪退，是宿主 xi2.6 自身字节码问题，回退宿主版本即可",
+                "全量拉取群公告",
                 com.tencent.qqlitepro.util.Config.bulletinAllEnabled(context),
                 new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda81(context)));
         addDivider(viewGroup);
         viewGroup.addView(section(context, "翻译接口"));
-        viewGroup.addView(switchRow(context, "翻译接口替换", "开启后用自定义网关翻译，关闭沿用 QQMax 内置", com.tencent.qqlitepro.util.Config.translateEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda82(context)));
+        viewGroup.addView(switchRow(context, "翻译接口替换", "使用自定义翻译网关", com.tencent.qqlitepro.util.Config.translateEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda82(context)));
         addDivider(viewGroup);
         viewGroup.addView(section(context, "模块与群聊"));
         // 官方群加入提示开关（加入群后可关闭启动时的 toast）
@@ -5435,7 +5567,7 @@ public final class SettingsInjector {
         }
         addDivider(viewGroup);
         viewGroup.addView(section(context, "媒体选择器"));
-        viewGroup.addView(switchRow(context, "切换媒体选择器", "开启后选择图片/视频时弹系统选择器自选处理应用，关闭沿用 QQMax 原生选择器", com.tencent.qqlitepro.util.Config.systemMediaPickerEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda85(context)));
+        viewGroup.addView(switchRow(context, "切换媒体选择器", "用系统选择器挑选处理应用", com.tencent.qqlitepro.util.Config.systemMediaPickerEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda85(context)));
         addDivider(viewGroup);
         viewGroup.addView(section(context, "会话选择器"));
         boolean zNativePickerEnabled = com.tencent.qqlitepro.util.Config.nativePickerEnabled(context);
@@ -7990,7 +8122,7 @@ public final class SettingsInjector {
         settingsInjector$$ExternalSyntheticLambda63.run();
         makeGroupGap(viewGroup);
         makeGroupGap(viewGroup);
-        viewGroup.addView(switchRow(context, "允许文件分片发送", "关闭：伪图片>20MB/伪语音>12MB时拦截并提示；开启：自动分片依次发送", com.tencent.qqlitepro.util.Config.shardEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda64(context)));
+        viewGroup.addView(switchRow(context, "允许文件分片发送", "超大文件自动分片发送", com.tencent.qqlitepro.util.Config.shardEnabled(context), new com.tencent.qqlitepro.hook.SettingsInjector$$ExternalSyntheticLambda64(context)));
         makeGroupGap(viewGroup);
         makeGroupGap(viewGroup);
         android.widget.LinearLayout linearLayout4 = new android.widget.LinearLayout(context);
@@ -9557,28 +9689,66 @@ public final class SettingsInjector {
         return true;
     }
 
+    /**
+     * 打开邮箱管理页。
+     *
+     * 两条路径：
+     *   1) 设置有实例且容器就绪 → 直接在设置页内切到第 16 页
+     *   2) 否则 → 用独立的 openMailDialog（它内部同样调 openPage(container,16)，
+     *      渲染的是同一套 buildMailHome UI，只是挂在自己的 Dialog 上）
+     *
+     * Dialog 必须用 Activity 作 Context，否则 BadTokenException。
+     */
     public static void openMailPage(android.content.Context context) {
-        sPendingPage = 16;
-        try {
-            android.content.Intent intent = new android.content.Intent();
-            intent.setClassName(context, "moye.wearqq.SettingsActivity");
-            intent.addFlags(268435456);
-            context.startActivity(intent);
-        } catch (java.lang.Throwable thRethrow14) {
-            com.tencent.qqlitepro.util.Log.w("打开设置页失败: " + thRethrow14);
-            toast(context, "无法打开邮箱管理页：" + thRethrow14);
-            sPendingPage = 0;
+        if (context == null) {
+            return;
         }
+        android.app.Activity act = sSettingsActRef != null ? sSettingsActRef.get() : null;
+        /*
+         * 只有「设置页真实存活 + 容器仍挂在视图树上」才走页内切页。
+         *
+         * 之前的判断只看 sPageGroup != null，但它是静态强引用：
+         * 设置页被回收后 sPageGroup 仍指向旧容器，
+         * openPage 会「成功」但更新的是一个已经不在窗口上的视图树，
+         * 用户看到的就是「点了没反应」。用 isAttachedToWindow 兜住。
+         */
+        boolean groupAlive = false;
+        try {
+            groupAlive = sPageGroup != null
+                    && sPageGroup.isAttachedToWindow()
+                    && sPageGroup.getWindowToken() != null;
+        } catch (Throwable ignored) {
+        }
+        if (act != null && !act.isFinishing() && groupAlive) {
+            try {
+                sPendingPage = 0;
+                openPage(sPageGroup, 16);
+                bringSettingsToFront(context);
+                return;
+            } catch (Throwable t) {
+                com.tencent.qqlitepro.util.Log.w("邮箱管理页: 设置页内打开失败 " + t);
+            }
+        }
+        /* 独立 Dialog 路径 */
+        android.app.Activity host = act;
+        if (host == null && context instanceof android.app.Activity) {
+            host = (android.app.Activity) context;
+        }
+        if (host == null || host.isFinishing()) {
+            host = com.tencent.qqlitepro.hook.ChatCardInjector.anyActivityPublic();
+        }
+        if (host == null) {
+            toast(context, "请回到聊天页面后再点邮箱卡片");
+            return;
+        }
+        openMailDialog(host);
     }
 
     public static void openModuleSettings(android.content.Context context) {
         if (context == null) {
             return;
         }
-        if (!com.tencent.qqlitepro.MainHook.isGroupPassed()) {
-            toast(context, com.tencent.qqlitepro.MainHook.NOT_IN_GROUP_TIP);
-            return;
-        }
+        /* 官方群门禁已移除：不再校验群成员身份 */
         if (sModuleCategory == null) {
             toast(context, "增强模块设置尚未就绪，请稍后重试");
             return;
@@ -12530,7 +12700,7 @@ public final class SettingsInjector {
         return linearLayout;
     }
 
-    private static android.widget.CompoundButton createSwitch(android.content.Context context) {
+    static android.widget.CompoundButton createSwitch(android.content.Context context) {
         try {
             return (android.widget.CompoundButton) java.lang.Class.forName("com.google.android.material.switchmaterial.SwitchMaterial", false, context.getClassLoader()).getDeclaredConstructor(android.content.Context.class).newInstance(context);
         } catch (java.lang.Throwable unused) {

@@ -89,6 +89,11 @@ public final class GroupLevelBadge {
 
     private static boolean installed;
     private static volatile long activeGroup;
+
+    /** 当前活跃群号（0 表示不在群会话）。供 GroupAssistant 判断能否直开原生群助手。 */
+    public static long activeGroupPublic() {
+        return activeGroup;
+    }
     private static volatile ClassLoader hostCl;
     private static volatile String selfUidCache;
     private static final HashMap<String, Boolean> LOGGED =

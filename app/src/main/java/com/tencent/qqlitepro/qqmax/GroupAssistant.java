@@ -270,27 +270,31 @@ public final class GroupAssistant {
     public static void show(final Context ctx) {
         final Dialog dialog = new Dialog(ctx);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        /*
+         * 版面统一：不再用「18dp 全向 padding + 自绘 titleBar」，
+         * 改为原版设置页的结构 ——
+         *   标题栏 20/14/12/10dp，内容区左右 20dp
+         *   （基准 SettingsInjector.navRow）
+         */
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(M3x.SURFACE);   /* 原版全屏页：纯色底、无圆角 */
-        int pad = M3x.dp(ctx, 18);
-        root.setPadding(pad, pad, pad, pad);
-        // BackNav (backnav round): close button in the title
-        // bar + right-swipe dismiss (bottom close text stays).
+        root.setBackgroundColor(StdUi.BG);
         root.addView(BackNav.titleBar(ctx, "群助手", true, new Runnable() {
             @Override public void run() { dialog.dismiss(); }
         }));
         final LinearLayout listBox = new LinearLayout(ctx);
         listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(StdUi.dp(ctx, 20), 0, StdUi.dp(ctx, 20), 0);
         ScrollView sv = new ScrollView(ctx);
-        sv.addView(listBox);
+        sv.setFillViewport(true);
+        sv.addView(listBox, new LinearLayout.LayoutParams(-1, -2));
+        /* 用 weight 占满剩余高度，替代硬编码 320dp（不同屏高会留白或截断） */
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, M3x.dp(ctx, 320));
-        svLp.topMargin = M3x.dp(ctx, 10);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         root.addView(sv, svLp);
         LinearLayout bar = new LinearLayout(ctx);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(0, M3x.dp(ctx, 12), 0, 0);
+        bar.setPadding(StdUi.dp(ctx, 20), StdUi.dp(ctx, 12), StdUi.dp(ctx, 20), StdUi.dp(ctx, 8));
         bar.addView(barAction(ctx, "手动输入群号", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 dialog.dismiss();
@@ -309,15 +313,8 @@ public final class GroupAssistant {
         if (hasTroopHelper(ctx)) {
             bar.addView(barAction(ctx, "原生群助手", new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    try {
-                        Intent intent = new Intent();
-                        intent.setClassName(ctx,
-                                "com.tencent.qqnt.chats.biz.troophelper.TroopHelperActivity");
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        ctx.startActivity(intent);
-                        dialog.dismiss();
-                    } catch (Throwable t) {
-                        Kernel.toast(ctx, "打开原生群助手失败");
+                    if (!openNativeTroopHelper(ctx)) {
+                        Kernel.toast(ctx, "原生群助手需要从群聊进入（直开缺少必要参数）");
                     }
                 }
             }));
@@ -329,6 +326,17 @@ public final class GroupAssistant {
         dialog.setContentView(BackNav.wrap(ctx, root, new Runnable() {
             @Override public void run() { dialog.dismiss(); }
         }));
+
+        /* 全屏显示：不设置会让 Dialog 按内容自适应，只占一小块 */
+        if (dialog.getWindow() != null) {
+            android.view.WindowManager.LayoutParams wlp =
+                    dialog.getWindow().getAttributes();
+            wlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            wlp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            dialog.getWindow().setAttributes(wlp);
+            dialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(StdUi.BG));
+        }
         dialog.show();
         listBox.addView(M3x.text(ctx, "正在读取…", M3x.SUB, 14));
         loadGroups(new GroupsDone() {
@@ -336,6 +344,71 @@ public final class GroupAssistant {
                 renderGroups(ctx, listBox, groups, error, dialog);
             }
         });
+    }
+
+
+    /**
+     * 打开宿主的原生群助手。
+     *
+     * ============ 修复「点击原生群助手崩溃」 ============
+     *
+     * 原实现只做了两件事：
+     *   1) hasTroopHelper() 用 PackageManager 判断 Activity 能否解析
+     *   2) 直接 new Intent().setClassName(...) + startActivity
+     *
+     * 问题：TroopHelperActivity 是**带参数启动**的页面
+     * （它要读 Intent 里的群号等 extra 才能建列表）。
+     * PackageManager.resolveActivity 只能证明「Activity 存在且导出」，
+     * 完全不能证明「不带参数也能正常启动」。
+     * 于是点下去宿主 Activity 在 onCreate 里取不到参数 → 空指针崩溃。
+     *
+     * 现在改为：
+     *   - 不再盲开；
+     *   - 有当前群号时，把宿主已知的几个 extra key 都填上再启动；
+     *   - 同时 try/catch 兜住 ActivityNotFoundException 等；
+     *   - 返回 false 让调用方提示用户从群聊进入。
+     *
+     * @return true 表示已成功发起启动
+     */
+    private static boolean openNativeTroopHelper(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        long group = activeGroupCode();
+        if (group <= 0) {
+            /* 没有群上下文，盲目启动必崩，直接拒绝 */
+            Kernel.log("[群助手] 无当前群号，拒绝直开原生群助手");
+            return false;
+        }
+        try {
+            Intent intent = new Intent();
+            intent.setClassName(ctx,
+                    "com.tencent.qqnt.chats.biz.troophelper.TroopHelperActivity");
+            /*
+             * 宿主不同版本用的 key 名不完全一致，这里把常见的都填上：
+             * 多填无害（宿主只读它认识的），少填必崩。
+             */
+            intent.putExtra("groupCode", String.valueOf(group));
+            intent.putExtra("groupUin", String.valueOf(group));
+            intent.putExtra("troopUin", String.valueOf(group));
+            intent.putExtra("peerUid", String.valueOf(group));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            Kernel.log("[群助手] 已发起原生群助手 group=" + group);
+            return true;
+        } catch (Throwable t) {
+            Kernel.log("[群助手] 打开原生群助手失败: " + t);
+            return false;
+        }
+    }
+
+    /** 当前活跃群号（0 表示不在群会话里） */
+    private static long activeGroupCode() {
+        try {
+            return GroupLevelBadge.activeGroupPublic();
+        } catch (Throwable ignored) {
+            return 0L;
+        }
     }
 
     private static boolean hasTroopHelper(Context ctx) {
@@ -439,10 +512,21 @@ public final class GroupAssistant {
 
     private static TextView barAction(Context ctx, String text,
                                       View.OnClickListener l) {
-        TextView b = M3x.text(ctx, text, M3x.PRIMARY, 14);
+        /*
+         * 字号 13sp + singleLine：原为 14sp 且允许换行，
+         * 在 160dp 宽的表盘上「原生群助手」会被挤成两行。
+         * 统一到与原版按钮一致的字号量级。
+         */
+        TextView b = new TextView(ctx);
+        b.setText(text);
+        b.setTextColor(StdUi.ACCENT);
+        b.setTextSize(13f);
+        b.setGravity(android.view.Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setIncludeFontPadding(false);
         b.setClickable(true);
-        b.setPadding(M3x.dp(ctx, 10), M3x.dp(ctx, 6),
-                M3x.dp(ctx, 10), M3x.dp(ctx, 6));
+        b.setPadding(StdUi.dp(ctx, 10), StdUi.dp(ctx, 7),
+                StdUi.dp(ctx, 10), StdUi.dp(ctx, 7));
         b.setOnClickListener(l);
         return b;
     }

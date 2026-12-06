@@ -341,35 +341,42 @@ public final class GroupInvite {
     public static void show(final Context ctx) {
         final Dialog dialog = new Dialog(ctx);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        /*
+         * 版面统一：改为原版设置页结构
+         *   标题栏 20/14/12/10dp，列表左右 20dp，用 weight 占满高度
+         * 并去掉底部重复的「关闭」—— 标题栏右上角已有「关闭」，
+         * 原版任何设置页都只有一个关闭入口。
+         */
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(M3x.SURFACE);   /* 原版全屏页：纯色底、无圆角 */
-        int pad = M3x.dp(ctx, 18);
-        root.setPadding(pad, pad, pad, pad);
-        // BackNav (backnav round): close button in the title
-        // bar + right-swipe dismiss (bottom close text stays).
-        root.addView(BackNav.titleBar(ctx, "群邀请 / 入群申请", true,
+        root.setBackgroundColor(StdUi.BG);
+        root.addView(BackNav.titleBar(ctx, "群邀请处理", true,
                 new Runnable() {
                     @Override public void run() { dialog.dismiss(); }
                 }));
         final LinearLayout listBox = new LinearLayout(ctx);
         listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(StdUi.dp(ctx, 20), 0, StdUi.dp(ctx, 20), StdUi.dp(ctx, 8));
         ScrollView sv = new ScrollView(ctx);
-        sv.addView(listBox);
+        sv.setFillViewport(true);
+        sv.addView(listBox, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, M3x.dp(ctx, 320));
-        svLp.topMargin = M3x.dp(ctx, 10);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         root.addView(sv, svLp);
-        TextView close = M3x.text(ctx, "关闭", M3x.PRIMARY, 14);
-        close.setClickable(true);
-        close.setPadding(0, M3x.dp(ctx, 12), 0, 0);
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { dialog.dismiss(); }
-        });
-        root.addView(close);
         dialog.setContentView(BackNav.wrap(ctx, root, new Runnable() {
             @Override public void run() { dialog.dismiss(); }
         }));
+
+        /* 全屏显示：不设置会让 Dialog 按内容自适应，只占一小块 */
+        if (dialog.getWindow() != null) {
+            android.view.WindowManager.LayoutParams wlp =
+                    dialog.getWindow().getAttributes();
+            wlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            wlp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            dialog.getWindow().setAttributes(wlp);
+            dialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(StdUi.BG));
+        }
         dialog.show();
         setLoading(listBox, ctx, "正在读取…");
         fetch(new FetchDone() {

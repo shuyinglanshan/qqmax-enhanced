@@ -119,15 +119,14 @@ public final class LocalFavs {
             final Dialog dialog = new Dialog(ctx);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
+            /*
+             * 版面统一：去掉「圆角卡片外壳 + 20dp 全向 padding」，
+             * 改为原版设置页结构（标题栏 20/14/12/10dp，列表左右 20dp）。
+             */
             LinearLayout card = new LinearLayout(ctx);
             card.setOrientation(LinearLayout.VERTICAL);
-            int pad = DarkInput.dp(ctx, 20);
-            card.setPadding(pad, pad, pad, DarkInput.dp(ctx, 14));
-            card.setBackground(DarkInput.rounded(
-                    DarkInput.CARD, DarkInput.dp(ctx, 14)));
+            card.setBackgroundColor(StdUi.BG);
 
-            // BackNav (backnav round): close button in the title
-            // bar + right-swipe dismiss (bottom close text stays).
             card.addView(BackNav.titleBar(ctx,
                     "本地收藏（" + items.length() + "）", true,
                     new Runnable() {
@@ -139,6 +138,8 @@ public final class LocalFavs {
                 empty.setText("暂无收藏。在聊天里长按一条消息，选「收藏消息」。");
                 empty.setTextColor(StdUi.HINT);
                 empty.setTextSize(12);
+                empty.setPadding(StdUi.dp(ctx, 20), StdUi.dp(ctx, 12),
+                        StdUi.dp(ctx, 20), 0);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -148,6 +149,7 @@ public final class LocalFavs {
                 ScrollView sv = new ScrollView(ctx);
                 LinearLayout list = new LinearLayout(ctx);
                 list.setOrientation(LinearLayout.VERTICAL);
+                list.setPadding(StdUi.dp(ctx, 20), 0, StdUi.dp(ctx, 20), 0);
                 for (int i = 0; i < items.length(); i++) {
                     final int index = i;
                     final JSONObject item = items.optJSONObject(i);
@@ -173,6 +175,17 @@ public final class LocalFavs {
             dialog.setContentView(BackNav.wrap(ctx, card, new Runnable() {
                 @Override public void run() { dialog.dismiss(); }
             }));
+
+            /* 全屏显示：不设置会让 Dialog 按内容自适应，只占一小块 */
+            if (dialog.getWindow() != null) {
+                android.view.WindowManager.LayoutParams wlp =
+                        dialog.getWindow().getAttributes();
+                wlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                wlp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                dialog.getWindow().setAttributes(wlp);
+                dialog.getWindow().setBackgroundDrawable(
+                        new android.graphics.drawable.ColorDrawable(StdUi.BG));
+            }
             dialog.show();
         } catch (Throwable t) {
             Kernel.log("[本地收藏] showList failed: " + t);
@@ -184,14 +197,14 @@ public final class LocalFavs {
                                 View.OnClickListener click) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(0, DarkInput.dp(ctx, 8), 0, DarkInput.dp(ctx, 8));
+        row.setPadding(0, StdUi.dp(ctx, 12), 0, StdUi.dp(ctx, 12));
         row.setClickable(true);
         row.setOnClickListener(click);
         TextView body = new TextView(ctx);
         String text = item.optString("text", "");
         body.setText(text.length() > 60 ? text.substring(0, 60) + "…" : text);
-        body.setTextColor(Color.WHITE);
-        body.setTextSize(14);
+        body.setTextColor(StdUi.TITLE);
+        body.setTextSize(15);
         row.addView(body);
         TextView meta = new TextView(ctx);
         StringBuilder m = new StringBuilder();
@@ -209,7 +222,7 @@ public final class LocalFavs {
         }
         m.append("（点按可删除）");
         meta.setText(m.toString());
-        meta.setTextColor(DarkInput.GRAY);
+        meta.setTextColor(StdUi.HINT);
         meta.setTextSize(11);
         row.addView(meta);
         return row;

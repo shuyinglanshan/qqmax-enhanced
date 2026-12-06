@@ -147,6 +147,25 @@ public final class WebLoginUI {
             ws.setSupportZoom(false);
             ws.setBuiltInZoomControls(false);
             ws.setDisplayZoomControls(false);
+            /*
+             * 修复「扫码获取CK 的内置浏览器界面太大」：
+             *
+             * QQ 登录页按手机竖屏设计（约 380 CSS px 宽），
+             * 而这块表盘只有 160dp 宽，1:1 渲染会把内容放大到溢出屏幕。
+             * setInitialScale 把 dp 宽度映射到约 380 CSS px，
+             * 页面就能像手机上一样完整显示。
+             */
+            try {
+                float density = ctx.getResources().getDisplayMetrics().density;
+                int wDp = (int) (ctx.getResources().getDisplayMetrics().widthPixels / density);
+                int scale = Math.round(380f * 100f / Math.max(1, wDp));
+                if (scale < 100) scale = 100;
+                if (scale > 400) scale = 400;
+                ws.setTextZoom(100);
+                /* setInitialScale 属于 WebView，不在 WebSettings 上 */
+                webView.setInitialScale(scale);
+            } catch (Throwable ignored) {
+            }
             // Default user agent on purpose: it is already a mobile UA,
             // which is what the QQ web login expects.
             CookieManager cm = CookieManager.getInstance();

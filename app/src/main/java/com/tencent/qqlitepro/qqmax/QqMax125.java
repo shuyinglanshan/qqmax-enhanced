@@ -63,26 +63,18 @@ public final class QqMax125 {
         }
     }
 
-    /** The module author's group-gate state, read from MainHook. */
+    /**
+     * 官方群门禁已整体移除，恒返回 true。
+     *
+     * 保留此方法是因为 EntryHooks / HomeRows 里还有调用点，
+     * 删掉会连带改动多处；返回常量是最小改动且行为正确。
+     */
     public static boolean gatePassed() {
-        try {
-            Class<?> mh = Class.forName("com.tencent.qqlitepro.MainHook", false,
-                    QqMax125.class.getClassLoader());
-            Object v = mh.getMethod("isGroupPassed").invoke(null);
-            return v instanceof Boolean && ((Boolean) v).booleanValue();
-        } catch (Throwable t) {
-            return false;
-        }
+        return true;
     }
 
-    /** MainHook.NOT_IN_GROUP_TIP, read reflectively with a literal fallback. */
+    /** 已废弃：门禁提示文案（门禁已移除，不会再展示）。 */
     public static String notInGroupTip() {
-        try {
-            Class<?> mh = Class.forName("com.tencent.qqlitepro.MainHook", false,
-                    QqMax125.class.getClassLoader());
-            Object v = mh.getField("NOT_IN_GROUP_TIP").get(null);
-            if (v instanceof String && ((String) v).length() > 0) return (String) v;
-        } catch (Throwable ignored) {}
-        return "您尚未加入官方群聊，请前往模块界面扫码进群后重启应用";
+        return "";
     }
 }

@@ -153,12 +153,22 @@ public final class StdUi {
         return M3x.switchRow(ctx, title, sub, checked, l);
     }
 
-    /** 分组标题（原版 section 的样式：12sp HINT） */
+    /**
+     * 分组标题 —— 与原版 SettingsInjector.section 完全一致。
+     *
+     * 原版真值（反编译确认）：
+     *   text(context, str, ACCENT, 14.0f, 8388611)
+     *   setPadding(20dp, 14dp, 20dp, 6dp)
+     *
+     * 注意：是 **14sp + ACCENT 蓝**，不是 12sp 灰。
+     * 之前统一时误改成 HINT 灰，与主菜单的蓝色分组标题不一致。
+     */
     public static TextView section(Context ctx, String text) {
         TextView t = new TextView(ctx);
         t.setText(text);
-        t.setTextColor(HINT);
-        t.setTextSize(12f);
+        t.setTextColor(ACCENT);
+        t.setTextSize(14f);
+        t.setIncludeFontPadding(false);
         t.setPadding(dp(ctx, 20), dp(ctx, 14), dp(ctx, 20), dp(ctx, 6));
         return t;
     }
@@ -168,17 +178,108 @@ public final class StdUi {
         TextView t = new TextView(ctx);
         t.setText(text);
         t.setTextColor(HINT);
-        t.setTextSize(11f);
+        t.setTextSize(12f);
+        t.setIncludeFontPadding(false);
         t.setLineSpacing(dp(ctx, 2), 1f);
-        t.setPadding(dp(ctx, 20), dp(ctx, 4), dp(ctx, 20), dp(ctx, 4));
+        t.setPadding(dp(ctx, 20), dp(ctx, 6), dp(ctx, 20), dp(ctx, 6));
         return t;
+    }
+
+
+    /**
+     * 原版自绘开关（SettingsInjector.createSwitch）。
+     *
+     * 系统 Switch 在不同 ROM 上外观差异大，原版用的是自绘控件，
+     * 这里直接反射借用，保证与主菜单里的开关一模一样。
+     */
+    public static android.widget.CompoundButton createSwitch(Context ctx) {
+        try {
+            Class<?> si = Class.forName(
+                    "com.tencent.qqlitepro.hook.SettingsInjector", false,
+                    StdUi.class.getClassLoader());
+            java.lang.reflect.Method m = si.getDeclaredMethod("createSwitch", Context.class);
+            m.setAccessible(true);
+            Object v = m.invoke(null, ctx);
+            if (v instanceof android.widget.CompoundButton) {
+                return (android.widget.CompoundButton) v;
+            }
+        } catch (Throwable t) {
+            Kernel.log("StdUi.createSwitch 反射失败，回退系统 Switch: " + t);
+        }
+        return new android.widget.Switch(ctx);
+    }
+
+    /**
+     * 原版开关行（switchRowState）：
+     *   背景 CARD 圆角 14dp，外边距 左右12/下6，内边距 12dp
+     *   主标题 15sp，副标题 11sp
+     */
+    public static View switchRow(Context ctx, String title, String sub,
+                                 boolean checked, OnToggleCb cb) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setColor(CARD);
+        bg.setCornerRadius(dp(ctx, 14));
+        row.setBackground(bg);
+        row.setPadding(dp(ctx, 12), dp(ctx, 12), dp(ctx, 12), dp(ctx, 12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.leftMargin = dp(ctx, 12);
+        lp.rightMargin = dp(ctx, 12);
+        lp.bottomMargin = dp(ctx, 6);
+        row.setLayoutParams(lp);
+
+        LinearLayout texts = new LinearLayout(ctx);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView t = new TextView(ctx);
+        t.setText(title);
+        t.setTextColor(TITLE);
+        t.setTextSize(15f);
+        t.setIncludeFontPadding(false);
+        t.setPadding(0, 0, dp(ctx, 8), 0);
+        texts.addView(t);
+
+        TextView s2 = new TextView(ctx);
+        s2.setText(sub);
+        s2.setTextColor(SUB);
+        s2.setTextSize(11f);
+        s2.setIncludeFontPadding(false);
+        texts.addView(s2);
+
+        row.addView(texts);
+
+        android.widget.CompoundButton sw = createSwitch(ctx);
+        sw.setChecked(checked);
+        if (cb != null) {
+            final OnToggleCb c = cb;
+            sw.setOnCheckedChangeListener(
+                    new android.widget.CompoundButton.OnCheckedChangeListener() {
+                        @Override
+                        public void onCheckedChanged(android.widget.CompoundButton b,
+                                                     boolean isChecked) {
+                            c.onToggle(isChecked);
+                        }
+                    });
+        }
+        row.addView(sw);
+        return row;
+    }
+
+    /** 开关回调 */
+    public interface OnToggleCb {
+        void onToggle(boolean now);
     }
 
     /** 分割线 */
     public static View divider(Context ctx) {
         View v = new View(ctx);
         v.setBackgroundColor(DIVIDER);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(ctx, 0.7f)));
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(-1, Math.max(1, dp(ctx, 1)));
         lp.leftMargin = dp(ctx, 20);
         lp.rightMargin = dp(ctx, 20);
         v.setLayoutParams(lp);

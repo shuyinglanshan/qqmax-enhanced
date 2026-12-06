@@ -106,19 +106,16 @@ public final class AccountPage {
         LinearLayout page = page(ctx);
         page.addView(header(ctx, new Runnable() {
             @Override public void run() { dismiss(); }
-        }, "多账号与禁言", null, true));
+        }, "拓展功能", null, true));
+
+        /* ==================== 区块 1：账号 ==================== */
+        page.addView(section(ctx, "账号", null));
         page.addView(navRow(ctx, "多账号切换", accountsStatus(), new Runnable() {
             @Override public void run() { showAccounts(ctx); }
         }));
-        page.addView(section(ctx, "网页禁言",
-                "群聊长按成员头像/昵称可禁言（网页群管理接口，需要你自己的网页登录 CK）。"
-                        + "在浏览器登录 qun.qq.com 打开群管理，复制该站点的完整 Cookie"
-                        + "（必须包含 uin 和 skey）粘贴到下面。CK 只存在本机设置里，过期了重新获取粘贴即可。"
-                        + "也可以用下面的「扫码获取CK」在应用内网页登录一次自动保存"
-                        + "（手填为空时用它兜底，手填仍优先）。"
-                        + "网页登录保存的 CK 可以存多个账号，在下面的「网页CK账号切换」里选当前启用账号。"
-                        + "点禁言时若还没 CK，会自动拉起网页登录页，扫码保存后回来再点一次即可。"));
-        page.addView(textRow(ctx, "网页登录 CK", "webmute_ck"));
+
+        /* ==================== 区块 2：网页禁言 ==================== */
+        page.addView(section(ctx, "网页禁言", null));
         page.addView(navRow(ctx, "扫码获取CK", webviewCkStatus(), new Runnable() {
             @Override public void run() {
                 WebLoginUI.show(ctx, new Runnable() {
@@ -126,10 +123,45 @@ public final class AccountPage {
                 });
             }
         }));
+        page.addView(textRow(ctx, "网页登录 CK", "webmute_ck"));
         page.addView(navRow(ctx, "网页CK账号切换", webAccountsStatus(), new Runnable() {
             @Override public void run() { showWebAccounts(ctx); }
         }));
+
+        /* ==================== 区块 3：群管理 ==================== */
+        page.addView(section(ctx, "群管理", null));
+        page.addView(navRow(ctx, "群助手", "跨群聚合 / 消息屏蔽档位", new Runnable() {
+            @Override public void run() { GroupAssistant.show(ctx); }
+        }));
+        page.addView(navRow(ctx, "群邀请处理", "待处理的入群邀请与申请", new Runnable() {
+            @Override public void run() { GroupInvite.show(ctx); }
+        }));
+        page.addView(navRow(ctx, "群等级", "群成员等级徽章与详情", new Runnable() {
+            @Override public void run() {
+                ctx.startActivity(mainActivityIntent(ctx));
+            }
+        }));
+
+        /* ==================== 区块 4：会话工具 ==================== */
+        page.addView(section(ctx, "会话工具", null));
+        page.addView(navRow(ctx, "本地收藏", "长按消息「收藏消息」存本地",
+                new Runnable() {
+                    @Override public void run() { LocalFavs.showList(ctx); }
+                }));
+        page.addView(navRow(ctx, "全部标为已读", "把全部单聊和群聊标为已读", new Runnable() {
+            @Override public void run() { MarkAllRead.ask(ctx); }
+        }));
+
         setPage(page);
+    }
+
+    /** 回到宿主主界面（群等级等功能的入口） */
+    private static android.content.Intent mainActivityIntent(Context ctx) {
+        android.content.Intent i = new android.content.Intent();
+        i.setClassName(ctx, "com.tencent.qqnt.watch.app.JumpActivity");
+        i.setAction("com.tencent.qqnt.watch.action.MAINACTIVITY");
+        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        return i;
     }
 
     private static String accountsStatus() {
@@ -540,8 +572,10 @@ public final class AccountPage {
                 StdUi.dp(ctx, 20), StdUi.dp(ctx, 6));
         TextView t = new TextView(ctx);
         t.setText(title);
-        t.setTextColor(StdUi.HINT);
-        t.setTextSize(12);
+        /* 与原版 SettingsInjector.section 一致：14sp + ACCENT 蓝 */
+        t.setTextColor(StdUi.ACCENT);
+        t.setTextSize(14);
+        t.setIncludeFontPadding(false);
         sec.addView(t);
         if (description != null) {
             TextView d = new TextView(ctx);

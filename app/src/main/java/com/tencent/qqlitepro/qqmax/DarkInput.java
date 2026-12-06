@@ -39,6 +39,36 @@ public final class DarkInput {
         return d;
     }
 
+    /**
+     * 多行输入框的高度：按屏幕高度动态算，保证「取消/保存」按钮始终可见。
+     *
+     * 修复「发布群公告界面没有按钮只有输入框」：
+     * 原实现写死 200dp。表盘只有 468px（约 180dp @2.6x），
+     * 200dp 的输入框 + 20dp*2 卡片内边距 + 16sp 标题 + 按钮，
+     * 总高远超一屏，按钮被挤出屏幕外 —— 用户只看到输入框。
+     *
+     * 现在按「屏幕高度 - 其它元素占用」计算，并留 20dp 余量。
+     */
+    private static int calcMultiEditHeight(Context ctx) {
+        try {
+            int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
+            int cardPad = dp(ctx, 20) * 2;      /* 卡片上下内边距 */
+            int title = dp(ctx, 22);            /* 标题行 */
+            int btn = dp(ctx, 40);              /* 按钮行 + 外边距 */
+            int margin = dp(ctx, 12);           /* 输入框上边距 */
+            int spare = dp(ctx, 20);            /* 安全余量 */
+            int h = screenH - cardPad - title - btn - margin - spare;
+            /* 下限保证可用，上限不超 200dp */
+            int min = dp(ctx, 72);
+            int max = dp(ctx, 200);
+            if (h < min) h = min;
+            if (h > max) h = max;
+            return h;
+        } catch (Throwable t) {
+            return dp(ctx, 90);
+        }
+    }
+
     public static void show(final Context ctx, String title, String hint, String initial,
                             boolean multi, boolean numeric, final OnOk onOk) {
         try {
@@ -84,8 +114,8 @@ public final class DarkInput {
             }
             LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    fixedHeight ? dp(ctx, 200) : ViewGroup.LayoutParams.WRAP_CONTENT);
-            etLp.topMargin = dp(ctx, 14);
+                    fixedHeight ? calcMultiEditHeight(ctx) : ViewGroup.LayoutParams.WRAP_CONTENT);
+            etLp.topMargin = dp(ctx, 12);
             card.addView(et, etLp);
 
             LinearLayout buttons = new LinearLayout(ctx);

@@ -30,13 +30,9 @@ import de.robv.android.xposed.XposedBridge;
  *   多账号切换      切换已登录账号 / 登录新账号   -> AccountPage.show
  *   扫码获取CK      禁言所需的 CK，扫码获取 -> WebLoginUI.show
  *
- * Gate semantics mirror the module's own rows: the home page itself
- * is only reachable after the author's group gate (buildMenu checks
- * MainHook.isGroupPassed() before rendering), and each row click
- * re-checks the gate and refuses with the module's own
- * NOT_IN_GROUP_TIP, exactly like EntryHooks' settings category.
- * Single-mute itself stays where it belongs — the group-chat
- * long-press menu — these rows are entries, not switches.
+ * 门禁已移除：本页与各行点击都不再做群成员校验，
+ * 直接可用（原实现会先检查 MainHook.isGroupPassed()）。
+ * 单人禁言仍在群聊长按菜单里，这些都是入口不是开关。
  *
  * uifix round: the three toggle rows that used to sit here
  * （群等级徽章 / 图片预览再发送 / 消息表情回应显示） were removed —
@@ -109,7 +105,7 @@ public final class HomeRows {
         // if our first row is already in the group, insert nothing.
         // (crashpick round: the marker check rides along, and a
         // skipped re-delivery still dedupes any bars in the tree.)
-        if (findText(group, "多账号切换") != null) {
+        if (findText(group, "拓展功能") != null) {
             BackNav.dedupeBars(group);
             // fbtype round: even on a skipped re-delivery the
             // title-card invariant is re-enforced over the whole
@@ -126,51 +122,50 @@ public final class HomeRows {
         // builders, and the whole page is then re-skinned into
         // M3 cards by M3x.skinSettingsList — same rows, same
         // positions, same keys, same click targets as before.
-        View rowAccounts = authorNavRow(ctx, "多账号切换",
-                "切换已登录账号 / 登录新账号",
+        /*
+         * 「多账号切换」与「扫码获取CK」合并为一个入口「拓展功能」。
+         *
+         * 两项本来就是同一件事的两半：账号切换管 QQ 本体账号，
+         * 扫码获取 CK 管网页禁言用的登录态，且 AccountPage.showMain()
+         * 内部已经把两者放在同一页（标题原为「多账号与禁言」）。
+         * 主菜单上分两条反而让用户以为是两个独立功能。
+         */
+        int idx = Math.min(4, group.getChildCount());
+        group.addView(authorNavRow(ctx, "拓展功能",
+                "多账号切换 / 扫码获取CK / 网页禁言",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         onAccountsClicked(v.getContext());
                     }
-                });
-        View rowCk = authorNavRow(ctx, "扫码获取CK",
-                "禁言所需的 CK，扫码获取",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        onCkClicked(v.getContext());
-                    }
-                });
-        int idx = Math.min(4, group.getChildCount());
-        group.addView(rowAccounts, idx);
-        group.addView(rowCk, idx + 1);
+                }), idx);
         group.addView(authorNavRow(ctx, "本地收藏",
                 "长按消息「收藏消息」存本地",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         onFavsClicked(v.getContext());
                     }
-                }), idx + 2);
+                }), idx + 1);
         group.addView(authorNavRow(ctx, "全部标为已读",
                 "把全部单聊和群聊标为已读",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         onMarkAllReadClicked(v.getContext());
                     }
-                }), idx + 3);
+                }), idx + 2);
         group.addView(authorNavRow(ctx, "群助手",
                 "跨群聚合：打开群聊 / 消息屏蔽档位",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         GroupAssistant.show(v.getContext());
                     }
-                }), idx + 4);
+                }), idx + 3);
         group.addView(authorNavRow(ctx, "群邀请处理",
                 "待处理的入群邀请与申请，同意 / 拒绝",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         GroupInvite.show(v.getContext());
                     }
-                }), idx + 5);
+                }), idx + 4);
         // BackNav: the home page is the shell's top level; its
         // bar (back chevron + "返回" label since the uifix
         // round — the action is still the host's

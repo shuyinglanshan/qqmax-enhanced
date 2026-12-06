@@ -220,6 +220,19 @@ public final class EntryHooks {
         } catch (Throwable t) {
             Kernel.log("QQMax125 local favs install failed: " + t);
         }
+        /*
+         * 发布群公告：在群设置页注入「发布群公告」行。
+         * 该功能之前只在 port 归档里存在、从未接入构建，
+         * 因此用户点不到 —— 这里补上。
+         * 依赖 IKernelGroupService.publishGroupBulletin 与
+         * GroupBulletinPublishReq（text/pinned/picInfo/oldFeedsId），
+         * 均已 MCP 逆向确认存在于 M2.5。
+         */
+        try {
+            BulletinPublish.install(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 bulletin publish install failed: " + t);
+        }
         try {
             Haptics.install(cl);
         } catch (Throwable t) {

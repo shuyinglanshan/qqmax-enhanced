@@ -332,35 +332,42 @@ public final class EmojiReact {
         return null;
     }
 
-    /** Row visuals: M3 style (miuiX round) — card #242424,
-     *  radius 16dp, M3 ripple, 17sp medium label in onSurface. */
+    /**
+     * 「查看表情回应」菜单行。
+     *
+     * 尺寸与原版长按菜单行一致（15sp 标题 / 20×16dp 内边距 / 无 Ripple）：
+     * 原来的 17sp + 18dp 内边距 + 22dp 图标在 160dp 表盘上明显偏大，
+     * 文字会被挤到换行甚至裁掉（用户反馈「按钮过大显示不全」）。
+     */
     private static LinearLayout buildRow(Context ctx) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(ctx, 18), dp(ctx, 12), dp(ctx, 18), dp(ctx, 12));
+        row.setPadding(dp(ctx, 20), dp(ctx, 16), dp(ctx, 20), dp(ctx, 16));
         row.setClickable(true);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(M3x.CARD);
-        bg.setCornerRadius(dp(ctx, 16));
-        row.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(M3x.RIPPLE), bg, bg));
+        bg.setCornerRadius(dp(ctx, 12));
+        row.setBackground(bg);
+
         TextView glyph = new TextView(ctx);
         glyph.setText("🙂");
-        glyph.setTextSize(17);
+        glyph.setTextSize(14);
+        glyph.setIncludeFontPadding(false);
         row.addView(glyph, new LinearLayout.LayoutParams(
-                dp(ctx, 22), dp(ctx, 22)));
+                dp(ctx, 18), dp(ctx, 18)));
+
         TextView tv = new TextView(ctx);
         tv.setText(ROW_LABEL);
         tv.setTextColor(M3x.TEXT);
-        tv.setTextSize(17);
-        tv.setTypeface(android.graphics.Typeface.create(
-                "sans-serif-medium", android.graphics.Typeface.NORMAL));
+        tv.setTextSize(15);
         tv.setIncludeFontPadding(false);
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        tp.leftMargin = dp(ctx, 12);
+        tp.leftMargin = dp(ctx, 10);
         row.addView(tv, tp);
         return row;
     }
@@ -380,10 +387,10 @@ public final class EmojiReact {
 
     private static void showDetail(final Context ctx, final Target target) {
         if (target.likes.isEmpty()) {
-            DarkConfirm.showInfo(ctx, "表情回应", "暂无表情回应");
+            Kernel.toast(ctx, "暂无表情回应");
             return;
         }
-        Kernel.toast(ctx, "正在加载回应明细…");
+        Kernel.toast(ctx, "正在加载…");
         new Thread(new Runnable() {
             @Override public void run() {
                 int fetched = 0;
@@ -392,14 +399,145 @@ public final class EmojiReact {
                     fetchNames(target, e);
                     fetched++;
                 }
-                final String body = render(target);
                 new Handler(Looper.getMainLooper()).post(new Runnable() {
                     @Override public void run() {
-                        DarkConfirm.showInfo(ctx, "表情回应明细", body);
+                        showDetailList(ctx, target);
                     }
                 });
             }
         }, "qqmax-emoji-likes").start();
+    }
+
+    /**
+     * 表情回应明细（列表式界面）。
+     *
+     * 旧实现把所有内容拼成一大段文本塞进 DarkConfirm.showInfo，
+     * 结果：
+     *   - 文字堆在一起、换行混乱，表盘上要滚很久
+     *   - 「（含我）」「响应者名单未取到…」等说明过长
+     *   - 无法区分"哪个表情 / 几个人 / 都是谁"
+     *
+     * 现在改为每个表情一张卡片：
+     *   [😀 12 人]
+     *   张三、李四、王五 等12人
+     * 只保留必要信息，长名单自动截断。
+     */
+    private static void showDetailList(final Context ctx, final Target target) {
+        final android.app.Dialog dialog = new android.app.Dialog(ctx);
+        dialog.requestWindowFeature(1);
+        dialog.setCanceledOnTouchOutside(true);
+
+        android.widget.LinearLayout root = new android.widget.LinearLayout(ctx);
+        root.setOrientation(android.widget.LinearLayout.VERTICAL);
+        root.setBackgroundColor(StdUi.BG);
+
+        /* 标题栏 */
+        android.widget.LinearLayout bar = new android.widget.LinearLayout(ctx);
+        bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        bar.setPadding(StdUi.dp(ctx, 20), StdUi.dp(ctx, 14),
+                StdUi.dp(ctx, 12), StdUi.dp(ctx, 10));
+        android.widget.TextView title = new android.widget.TextView(ctx);
+        title.setText("表情回应");
+        title.setTextColor(StdUi.TITLE);
+        title.setTextSize(16f);
+        bar.addView(title, new android.widget.LinearLayout.LayoutParams(0, -2, 1f));
+        android.widget.TextView close = new android.widget.TextView(ctx);
+        close.setText("关闭");
+        close.setTextColor(StdUi.ACCENT);
+        close.setTextSize(13f);
+        close.setGravity(android.view.Gravity.CENTER);
+        close.setPadding(StdUi.dp(ctx, 10), StdUi.dp(ctx, 6),
+                StdUi.dp(ctx, 10), StdUi.dp(ctx, 6));
+        close.setClickable(true);
+        close.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override public void onClick(android.view.View v) { dialog.dismiss(); }
+        });
+        bar.addView(close);
+        root.addView(bar);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(ctx);
+        sv.setFillViewport(true);
+        android.widget.LinearLayout body = new android.widget.LinearLayout(ctx);
+        body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        body.setPadding(StdUi.dp(ctx, 20), 0, StdUi.dp(ctx, 20), StdUi.dp(ctx, 12));
+        sv.addView(body, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        root.addView(sv, new android.widget.LinearLayout.LayoutParams(-1, 0, 1f));
+
+        /* 每个表情一张卡片 */
+        for (int i = 0; i < target.likes.size(); i++) {
+            LikeEntry e = target.likes.get(i);
+            android.widget.LinearLayout card = new android.widget.LinearLayout(ctx);
+            card.setOrientation(android.widget.LinearLayout.VERTICAL);
+            android.graphics.drawable.GradientDrawable bg =
+                    new android.graphics.drawable.GradientDrawable();
+            bg.setColor(StdUi.CARD);
+            bg.setCornerRadius(StdUi.dp(ctx, 12));
+            card.setBackground(bg);
+            int pad = StdUi.dp(ctx, 10);
+            card.setPadding(pad, pad, pad, pad);
+            android.widget.LinearLayout.LayoutParams clp =
+                    new android.widget.LinearLayout.LayoutParams(-1, -2);
+            if (i > 0) clp.topMargin = StdUi.dp(ctx, 6);
+            card.setLayoutParams(clp);
+
+            /* 第一行：表情 + 人数 */
+            android.widget.TextView head = new android.widget.TextView(ctx);
+            String cnt = e.count + " 人";
+            head.setText(glyphOf(e) + "  " + cnt + (e.clickedByMe ? "  · 含我" : ""));
+            head.setTextColor(StdUi.TITLE);
+            head.setTextSize(15f);
+            head.setSingleLine(true);
+            card.addView(head);
+
+            /* 第二行：名单（过长截断） */
+            if (i < MAX_DETAIL_EMOJIS) {
+                String namesLine = null;
+                if (e.names != null && !e.names.isEmpty()) {
+                    StringBuilder sb = new StringBuilder();
+                    int max = Math.min(e.names.size(), 8);
+                    for (int j = 0; j < max; j++) {
+                        if (j > 0) sb.append("、");
+                        sb.append(e.names.get(j));
+                    }
+                    if (e.count > max) {
+                        sb.append(" 等 ").append(e.count).append(" 人");
+                    }
+                    namesLine = sb.toString();
+                } else if (e.namesFailed) {
+                    namesLine = "名单未取到";
+                }
+                if (namesLine != null) {
+                    android.widget.TextView sub = new android.widget.TextView(ctx);
+                    sub.setText(namesLine);
+                    sub.setTextColor(StdUi.HINT);
+                    sub.setTextSize(11f);
+                    sub.setMaxLines(2);
+                    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    sub.setPadding(0, StdUi.dp(ctx, 4), 0, 0);
+                    card.addView(sub);
+                }
+            } else {
+                android.widget.TextView sub = new android.widget.TextView(ctx);
+                sub.setText("未拉取名单");
+                sub.setTextColor(StdUi.HINT);
+                sub.setTextSize(11f);
+                sub.setPadding(0, StdUi.dp(ctx, 4), 0, 0);
+                card.addView(sub);
+            }
+            body.addView(card);
+        }
+
+        dialog.setContentView(root);
+        if (dialog.getWindow() != null) {
+            android.view.WindowManager.LayoutParams a = dialog.getWindow().getAttributes();
+            a.width = -1;
+            a.height = -1;
+            dialog.getWindow().setAttributes(a);
+            dialog.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(StdUi.BG));
+        }
+        dialog.show();
     }
 
     private static String render(Target target) {

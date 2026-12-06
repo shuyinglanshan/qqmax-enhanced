@@ -16,6 +16,254 @@ public final class QqKernel {
     private static final java.lang.String TEMP_CHAT_PREF_KEY = "known";
     private static final int TEMP_CHAT_RENDER_CHAT_TYPE = 1;
     private static final long TEMP_CHAT_RESTORE_MAX_WAIT_MS = 60000;
+    /** 邮箱卡片图标（144x144 PNG, base64）。内嵌避免资源/ assets 跨进程问题 */
+    private static final String MAIL_ICON_B64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAYAAADnRuK4AABHgElEQVR4nO29fbBty1Ef9utZa+9zzv183x9C6ElCEuBIZSuuisum" +
+            "8uEKScB2bBxjY+xK7JCYlC2SEBKbIIMdCNhxKOMUNhiD+XRkwEUcm6rYFUgoO1TFVaQsKgGEpCeQnoQ+3ue977537z3n7LW688d0" +
+            "9/TMmrXPPlfiP6buuXvvtWbN9Mz0dP+6p2cWvfovBhEIGAwkAJT/BPpHAJDKdyJIAmQQCABG/oyJiAAAU8rPzCIA5etsuYkgiTBJ" +
+            "vkJ6zZKQ/qGfuL3XySuEReJOWW0+TpTLEy1RAOh3a5sQKdExX0MBESC5f+w57tCU/HGto3QRCFZfh/C2HSJez748hTyq6rN7vXJI" +
+            "vLmFTkoYmdmZ5mICAUDyP1ZWSMsHmXWYUgIESEQQSCYsUWY8EcgsoIQFsRIa1WOMPnGHteGgooQhUtO1HBhxwqhk0ucDxcpE/pNr" +
+            "Roz5nTlD2S2T7nuu35b13qsmSJPY6cRqHhHBSDq4CBklEK7FFUI1v88SybODpUgia1DSelmMEvFxpjCDg1DynxKuH8xEn6NENu+d" +
+            "LloMBC3H2KVENciou9K/dwbWGSJkbPu0oqGVEnvyXMRIKSWIiP5VyqCmuyl7XC11kRsqa2sxq9qpT7zeYwgSCEy0YIQElF5qRyTz" +
+            "XIehf3NTikQKVL132tf8XpUIUZK1swbLyRHVrD1K+2aQNDPwkskmSKH/MMYDgJFsirSD58TlmUXN9ziz8ne7UWOimI9QOiKpZK/J" +
+            "6xPR5f7OtUOk1OWfk4OfWeTrjSstvoAW2Ck8vq5lvARufld5DhXdldalLqM7HgtEjUlqAip+Mp5wPZzzOkNV5YtizSz/pHq2NG1g" +
+            "VXl6dbY6g3QDaAGg245oYZtQv7Na8JlkeX9/J5PNi8VzbdkkceQVjAJhMPogeqGKYj0GbLukNdgxENnWvU82tZIzT3RTp1TumUEQ" +
+            "xvwgFUbI1hNfRMmCMsVBxjCXADJJOpbWA6TL1HmpcoFLEXcI4O3WQxczwOpzn8O2C/fsV2QGkjLxXWyKABj04aCWWEXH0ijJkoci" +
+            "zlEdRYmQqG9Ce4camEIZdAr/LZ0FF6dDJNKDpkPK7lpxQTrZ9YNo6lhvVs6l5nTPjF+UCbQid62Osc3leGz4HMx+FIbMQPuwMhOK" +
+            "iiP9/iC0LNTcA5azr/yYPtuy90mpfZLrslLtc5lGCDCoPmdWBJ6W+COlPAkGEFjETXRS64QBJFbHYiIF3OQ4yE1cwBkKUCtMk0u5" +
+            "UG/2I0k1S4WWWIZRDCVjFCYBSNzVkH+m6rmehVfnaFwKgYY2LWjq4CRP7vOJElev8VJKAOg7+C5yHLqAz2War9grj3mjdNqDOd19" +
+            "1DPj91kcLkEkAOTouwBqbEABlAdzzKyxCGD3iXGSrE0jluqBY5cwTb2iojBahLG9LcN8zpIUi+UyUuKyEqVnau81wx9EVEr/sbFb" +
+            "XtvTeyp0sauOqOamc51JLEHt2r9MW6gUtx8cU2EKQTD5LlnfRbS0aYGBQr4yex8MTF8W6zgNh4zdA6rAJMBonvYoIVxkV2IFCog7" +
+            "szgSEL+z5AFX3VI1xgDSAbgoSrWEvins9JHjTQiCP8OvNeDwAYH2IfiKkFV+VX/DUEBpz761rDjpFrQ00ibmMrXalUiNetubaKnC" +
+            "gEZ67+s3WtarpUGtNkEiQqq8rvUszNdyniSNF/qi+sP31AMlHVpJSHFPwVNr+at8v4mJ1FLt3tvz3NCsqX0uUqKERJdX4LqiBRLC" +
+            "yAFcQXT26oInRY6WDFKZxc1rB42iwFkxjaurIYF9rSOoHimMJcgAWQJwb1cNhHwNX0EwAWS2mT4MLxAFJzfSBkDSeIDiqKTiACwV" +
+            "Lp5rOauHpQ5hvv3geymOKzUjqJioa3439JUh0nJins61+GyVuEhBd1JK2g+iP1t+t7WwhUps6pPO54VlXyJflYLaXDWQHrDlbXm9" +
+            "Ui6LO6LqWVVvDyiZuKPyer+NDhGBKCzJ9XJhIMO7RPBMxvSHeKBFnYYS8mZpRHs90USEQRvjroFe+XsAKtAwIddQrK4vS1nzkPe6" +
+            "nhYuT1oQ0JMkXbqb3y0m6qUW44mB1E6jmLnLWG62txIt0qtMkcIyhd9r6WNbGimFdFfjCRq/E/wnfSf2YSmqvy7Q1DraNbmYuoPl" +
+            "srk8Y8wbG9kmIQXiDfPFtK/TD6JpX54+WYtyFhNGrdzL+IFaoO90deprLy7UWqdPhASj6X8zrzNR+dM6uXIsSp1HFHO4T4ioDgbT" +
+            "66IPpVKEflpsES2ciu58FEJSrASSitbc29lO95V+KyNImFJW/d0YLtK0gEQdFkpMOSox5jsIBDUwYU0KSqjbGYcgLEjJ1JpOdu4M" +
+            "SlNOrM/vaf4ZUhy8K9hAUgfDCzASbJ0prjeFb+0MR+Hsvvhv8ktZikhQ7JsEPa+GMbPFms3VvXyNu3rQepuq0EuLHOhlX/iTVgay" +
+            "pMW8vVDi9CTAIRKhqcUz+bMqqtvBbvFrF8vE6wqGJy07xvgtaOz0z4ADA8qi17gTV9VtgD1nlpnp/hzauodSlJX4ZPWiGCDOvAsp" +
+            "0afHJV5TVpwEFl3Ie9TfkhGXcn9hzXWfa2i8oE8BaGhwkTLF30N+rSabDjIEzJoyie0+o5U52rPWRtFRociaErqH4uwvzCQqUggF" +
+            "IC9CCHSEkq7QC+ChrBc1z5ioV95qh3Qa7fdsAiAE9qNmmKJeG98IVUpzWbhfOgThPEBqV8bXcM8B1ljrkwMUn7K4lKtUegML2rJG" +
+            "m40xOrBHn5vkgYna+20lvoIQZ79I9iUN6w6sRTiH1J9RajhN6PNWxDmZqIwh2t0kYe6EXzFdPDgPugh7GedlLxyjrnB/6nreUUOP" +
+            "9cprHgCAMcEQMnsBKaiPzJjSZRiZM7hqrRavT8Gzg03JXD+kpYAVNOAWJQQ7x1JTZbpz4ub5joxVpyMJMNhzpFuURKMmCSAKbKMS" +
+            "WRQTGu0DDy5FZUXPzQcwRw83XUpwxQD/8JzteNEfTl3aY0Iv/EcULGGuWxjCtZC8q+ccE13CTvO0Fg6oal9brPAD8xTwph+BUV2q" +
+            "9AYBy5lhksVmOVFncDr2k499AFbRekpuTIiXAakxhT3egtZDJMCibQ/wjNVDzbW2fy+su2O1WYrWcvUMgjYCMNoF9/fEQekQ7bjN" +
+            "fqueyrhIKsKihVP8NuJOoWTESKZ43yAsZnJQaaaC2yTUNiLjFMNt/RkQpBGVdTdjGEahOxZuGHFBQ785DU0HZKqfqJ4r26z8wkVw" +
+            "sVNa/XsVSId7CQNGM+Uiwxy0Gt2Z2otLhn0ayRKdhvHavIJlOnzgInXNVA8563pAJdqxJ/FC9mgskhkbhapFTXuK2psuC70X+aX5" +
+            "DPn20RCDzA6uNyIFoRyROKvXudcDMZQ3qv5I3BqhiWix3tKGp/ogyv7lhUVjDMOYybjyXKtmPMArMLfPaM1n/qcyScLMprrdVbqI" +
+            "gN/EtGpEHPJwmKA2xo55qNxvl44AxmgDFsW9qRQEDo04pd0tEXFIvlBc7o4VbMDMpDfGDC2k1ZFZJvNpZ94pO15jsijFmJaOyOVq" +
+            "fHQyloEphkS1Aymk1jPdxdod3fDZLBV5FRFch3SIdHFwzFEtovqyIFsAIi4YiJTrHgTTraXF2k3gavfzNIkiI5bHuvmAEmDWY5bF" +
+            "ni86iDcXKrOd3XGjZfVchzkWVzqNudCRuJJiANmqujIGoA5O1L6O0sXn8AGMkCMSETpDSqxPTaiJf6vw8G02a2EIhHUm6gant2Wi" +
+            "bNdrP2MlVVHS99UcICR8hEzS9fIkaVwL1JEAspQJi7ZZzM3KxsEi3dvJucyfBUM28e17RTPKWlpvUbXkg9btrIJElM1430azB0sA" +
+            "hYMPWjTsJAI8VMR9MHLgvqheWfpp9C8JRsVVh1omXYeg3buElO7iyk767KS+LCRLtR/NvnBnJV+vB7SyqvJcQql/KAcgSl7KqALd" +
+            "1T6WMNugIFvdcupALJigCq1QkVZtnBPJaoYTNjJgHiYwCJABIxgiXLBJR9QSaqwkACTN1f19fouYbGu10T2bVyzgL48Pl7ocvyQZ" +
+            "fVnIC9BRl4HmWFzy0D44LhwkVZiDUPqg0F/OURILaCICTaNWvsvSPKB8AmXrUVVHpXZD+yJYtvXAJVQk11AlEjVhtFLISlEqawdj" +
+            "rpnQDEjsPNuxCgPlZQaShnHMA2NKs4JW88ckCHQvvAPsmnqpe7KrmlaZJ9wQqlWm01jpEGB2ed0pFEFSx7I70iZiSvtkqBYL+SXG" +
+            "y7QiwMtUQgXKuEcgJsh4lk8PEUKS9UVU64uquHBvIZ3jfeNoCfhQB2W5Gs9i50J5EFjOWnBPVB/WcV4olX4o9Spmofxt5C1IEgQM" +
+            "orMcJaiSwfdxxYpSaZNdmihIkrbxKDRUfSLANJTvTucFEs+fL81zf2ic0dwhQpoHOfyOZZXMzfMhys76Mwuae3lgeUSiLVh2IOGK" +
+            "h4sGqUF02zTi8AA6Eihyvz2jk2O0B9xfk3/kBUdFS5IEkmqQZrMw6k9Ad7eWTVnqgCNIYqR5i5E3GHAXZwycDcA4PAnCcZZCGJQh" +
+            "qahB06pBRwkBO1ruL5PI7h0pBQK44So2GuO1RMteBnRtr7nRSLTmCdTTXmlDM0CGTboSL5/bk1BzPglB5D5meQkk9zEkICVbr2Ov" +
+            "1mW9MUeHSanDWBUjWhN0wtj6GknndA5XU6aLjXMZoGSyJBBSqbvwLBWllxKDMYASYzffxVl6CkcPfwWuPPxvYnvlHaDxOjKHDBor" +
+            "1Lay+HkqSb9QG0XdrqYWA1Rqus3Ulr2n3NWnFmCi831fudb2scorYAif4mz3cbx292fxyus/jd35szgaKKs2DUHxiFOLfe6AzB7f" +
+            "LqSUrHze/9lBQKL7yKGiMn+XVGMScZbOIabVHkIqywpCWQqJJCQ+ggxnQBpxzudIV74EN97032O8+nvXIMZvpUunGWfzB/CZ578b" +
+            "r936UZwkwTzO2IEwdI5lcVVoQ96qcClA2XktFFNUrm3rcYmxwo2thOnlQTNH1d9BtAPJBqfzGdLNP4hH3vq9kOHzcI67GGTEiA1A" +
+            "axLgkBnaUnFo/n3se2h9h6R90u0yU6ilifOfJLAkHKV34Zk3fC9eSG/BC7e/GccCbDllgB1L0UFyWbDW1OZ63AQaBZgecScxrFDx" +
+            "jrWRkDib9ezWQx0fFFV4EjtUk4Eh/z5PE/jot+Pxz/87wPAURE6xxRUQJkVwrSZdCNCVVq6lz1a2/WbKxgctu31Ow1zpHIlmZaRz" +
+            "PPHUN+IMH8BrL78PV5Jgp2cJtkDdmMeXa6LVpdCt3qiYOS/GBREIKWLKlkTmcPAiwlrJChAzYoprhQBiTNNV3HjDnwcfPwWRHZJs" +
+            "QXSmwV2Hn/P5W6lJRAA2AIaMGYgxy4A3PPqtGId/Bcyzgu3wCGrmQfgex3Dx1+bRv1FAIEk24q6vzBgCq3MpLIJmVRc9oAX4eh4i" +
+            "YN6AcY7h2r+O45v/PibsMGLUp49XVeYyTWC1QginIDlSf07NybLuRAmpFul+Xk6L0hdhCIvptah/vw87XtsvYe0Id0JCrQ56ZSev" +
+            "N8l1zMIYNm/B9RtfgTuv/Ao2LGVoY/O0iAxpi3QpFGnuqLZsEZDzCBIEI6tS9IVA48qASzx+uDWN2+ZQYSAmPdp3B4zX3glKNzDK" +
+            "uQfVE/wEvYsTDyDMeVB5C8GUO7fpWaJ5+WxldXVGgsLlAuDcf2Md3e7oEA1MM6Mmf2/rjx0Wh6/FQfG6/hEjSxagPq8tPtemPM0Y" +
+            "CdduvguvvXyEJGd5qFd2qnq9Uv9snVrFb6b0MgAijCJ5Jrlesx7S0DsLO/Vmr4gM64bKL0TnYAAnR29HDBO9bJLEbsbOAyAYMKAe" +
+            "UKfvkmmfURBvUvvZwYCXquCixIDQnCe2jAeWQ86zx5tnMKSbELxwIRl2ToWHVOvvtg8MmhDDvewKQCSs/pLJKxBTiDXIHqAcCkqV" +
+            "41EkcyQR4IdnCOVV9ATI8AiyJ/uSeEedkNPpx/Hq8z+GbfoMNvwQdukcnHbwI+HMb7AoPyBGU8+YqhxMy2B4kSG3lgirkQc0IU48" +
+            "gMDYVNWCZs1nfUoQU6GV+geQjW5AjnDGZ7h54w/g+tV/TyfljMPkdZ75merHQbLt5jDQ7MaPkcQlTwu6kygGhoA0aJ+Z6sMVrENc" +
+            "2ot4dL4QQINgbbWlkmAwdiNwmiGkg3bBhsJloTnzuH0KV64+jVc//rcx7p4HbYG5Q4QEb3VFVJUpXBe43wrwMfbwkSjZOJZNcWdC" +
+            "yTP5+s06DbJ0y3hTmQGeRtx88utw9fiLAWEQ7QBjzIMTA7IFQKo9AlFBLRtpYeEgf5qyCB0Qz3MSPyycMCZdCWZFOokISSO0LFBe" +
+            "SBc7GZCkM1OXbcV6PUFd7qT4RiBM4BkYlemYGMMCaM4AD0CaAmCs9b2kY1x57GuxufYuvPTc12Pz+i/geLyC83QOYMyDSTsNRY0j" +
+            "Jg1wyVuEYsqTRaonOQJo/bIMYSGU9ZVcuG+yC48X2GVfRkg610fGPEkxQuZz7NIb8ORb/zKuP/Q1QWJusnR1vZLXEAWCzuk8KuFG" +
+            "IJ0WiznQrusIRXMgL2NZXnJGafrJMZGpmSyNxmodhOpZFfuKRJlHlaxhHaJ8ZFNWgRl+ltPR673q3SQJknbZziJGku3igWxF3Mfm" +
+            "6HfjqWf+IV769H+O127/I1yVI4x0jomPMdMxKN1HnP6C8FPQfsm/SKqdqgAgi6CvzgYh88jV3bQAYm13ctqBOGk7ZyDNuM/nGE7e" +
+            "iTe84TtxfPJlYF3QXgBn2oGx0T6esVTZsUY9cKIlInRKb3mixXqxba01J8xIOV5EOjZNqTixgOxPBJgZmEVjg03qKNMEHGVvftmX" +
+            "si4VDHIEzNnCalPeinMMxhlw/CQef/OP4uoT34T7MkEmQGgHHu/XzCKl++NfUnE8gDAgh0DYtdU/rFxr/qp2aft7zw28QQKDhgmn" +
+            "M+Pkyu/Dm57533B05cvAco5ksTGesvQRPgYYGGRE4iNkPGcvi9C+crUjjnTd52PfWf9E9E9/QyWQ+mpsuzPC83mnaX5ukLykVd4z" +
+            "pwwh1VNVr9hWVf0Loi90XL5wCNjJ+c5e/QBef+H7kOgMLAkt0M3ojZGw0Zl/HQ9/3rfhxpu+G68ePYSd7LCZNw70bEC7zi8bGu1g" +
+            "Crhv7e8BjUegVxYnUBJwOse98+u4fvO9eOMzP4RxfCNYJlDqnY6lLSJGSgNOX/sZvPrKTyED647rIqZW+kjTLiljX/4K47vgaMrI" +
+            "uMiESHNDJACloOJS+EwAwFRxd3w+isJGEFctEgBEH8Gt574Odz/xNzDQbQhGjdNlAJPSMQCSQMQAZrAA1x79s3j8zT8J3v42zLtd" +
+            "xmYaJTiwrMD9uh/yPKHqL0pUb7tQ87eUSjER4Co91rXlEYJznPF1PPGGb8OTn/9NYHoSwjMGJBCOIL7L8gz59J4JDAZRwt07/wAf" +
+            "/ejX4Oz85wFQwaCxYZqS5C3dg9I7NJPJJVLEm0Dx+VCqljVsU6YLGwYSq0aNTJQzmDmSKkFUmEVNXBdtyMBazRrR+9WzKwOa5AQ3" +
+            "QLj/6b+Mlz7yjeDpEwAxWM7yE75GAmRQOSARYcKM42tfiiff/sOgm1+C82kGyQaEAVPSffCFpHr9zv9axiAQS1bbUnK3TNaeALtY" +
+            "AiCAZAuhAUgMkg0SEub5HExvx9Nv+vu4+dh/gVk2SCSgQcEyzFlyD2DKb4bUiXP7+b+B55/7Wmz4kxjwkFJWzPsYQisANnNmmiTZ" +
+            "MEpCGCS3LXEG/TQbYyjlVM4iMO8zCWVfB6NuN9Ln7pD2qAbdlC9q+ILEICZc2Z5juv0juPWhPwm+/4tIdIJZsAC5uZMIIxiYZtDm" +
+            "X8OjX/D3cPzon8GpnAPYATjRxjez7oBUAclLqK+6LgJhhw0Lxt0VDADOeMLuxpfg6bf+JK5c/wOYeQJwFGq0xs1g2uKMEiRtkOZX" +
+            "8NJz/w1e/syfxwlex5EkpPT6QTSJYpmuMdNVX3kCgcVxnKm0VnqJcPZMr53yWc40Lu/MkqCfyisSM5eUxVYpWMla0W2dVTQDvMGw" +
+            "G3BdBhzd+Xm8+Owfx+mtf4oRow58XQaZSBlnzGCcpWdw483fg6tv/A7c54dxNN/HtgNie7io23YYoDyM8Ygo1GGdLhjmDZB2eF3O" +
+            "cHzzP8Sb3vw+DMfvxoQdKAEDnXf6ZQDkFBsaIWcfwqc+9lW4f+u7cV0I4zSCmGHv/FglzcY16CSTnBYJ4tJScQ7m/BfV2wD48qEb" +
+            "WspgyUC0nwJq9CtTMDOYe+9l3tORVkmkfY2BssSEQDClGTOnvOA6HOHG/V/Da7/+R3Dnhf+pWHYVYJwzVsKIkQTbWYCZcP3x9+Kh" +
+            "L/gB3B3ejInnrMcDXftwi5PVqqQ9zRcRsP6VZlnU5hGYTnE6Jzz8+LfgiWe+B0jPgOU8i3+PkalKxJTuI9E17F79v/DpZ78C8trP" +
+            "4SiNYEmYx3NwAoRP1onqtUWQ3/ml23ji38Jw0DEjEYhi+kEFxMBqqBhO8h9iCEWxj+lMVqchJ8c2dpQHKUCzPKK4KbFds5Vg0q5p" +
+            "RbUyEI0YZoCHHQjARGegtMEx38fpc38Bdz729cB8G+ABs5wCPCkGg9NF6RxEA1jOcXLzD+OhL/xJTCf/Bs7mKU9oDPBlhGAKODNx" +
+            "+Yx4qXRqEeW1WZ5RSD6mRvK5RbTBRk4gOMX99Pl47E1/G4889S2Y5CqACQNtMRAD2ELyxiYIBCwThAkjtnj9pR/B8x/7o9jsPogj" +
+            "2ugL32ZgTmpynzl9C6ZBkZ5uFIm9TLfgHRHKDGIYaQYG/RvnhDQTkiQkzlEBIik/g9xBxIRkqkAswA02g4qoAxsKTxk2+WJbAZNt" +
+            "EwyI53sXmfSEgbMXmoTATDinHQQJV9IE/tTfxCvP/ins5FmAjiEyI/diMHtpAyQgYQueGdvjd+PRd/wY0sNfDdxjbHjClLZwp0dY" +
+            "4XZpEz5jqlQg6r/MhtlyG3iD7TxglAn353uYN+/GU2/5IVx9+D8Gy4QRAhJz/m1ye5MgyTkYEwQDkF7By5/4Lrz48b+ALb2AAWM2" +
+            "78GNSj3ETVJrhCJdKG80NDRiKs0nEmXLjdVXhiI0hNVKFQLNOeAkzy4U3bdIptf1O0xsr7wG8bNNSURdPwyege24Ab3603j1V78M" +
+            "eO3ngeEIjIRZBsw2xcJiFVHebMfDM3jszT+IzRv/Il7HiO18nmcSIhMtU6vqtFBUMUKhr0y+DsIYhHE2zRiufyWefNtP4Ojql2Lm" +
+            "GQkneVpRXaeo6zRhg3T+El5+9utw76X/FleHF7GZRggnSNJpbfX1APFqX5opX9SQ9++cnYHCWUJEdYaKuQSJOVunuj7qEtucRG6e" +
+            "hSjE2KFll6Pt8cr3mLkC0xZHZMx1kD8R4hZbgezaARCcpR2OsMHDL34Kr37wT+DerR9AolPQrNKTwrESJPpGoQEb3mFHJzj6vG/H" +
+            "9bd8H3b8FGSXQLIp7oFoCCgtXQekem8dJKtX3kIhiAcIM17FiOPHvwFPveWHMIzvwIxJrfN7OiI15mEhgI4w3/95vPCR3w++/eO4" +
+            "LoRhlyBMEJp8V0xrCOg4r/QoMlOEwXYP9FzaKLNU5QIIXur8WRtEpdKkeGoBGusOhc5wVtd2Liy+dcauF+CdZwwUhB0OwbUB4Q8A" +
+            "tjPAwrh7bcYgv4HzX/0G3PnUdyANd/LirOxgW0Z8ozYJhEaM2GFgwdWHvwY3vujHgKMvxm43Y8A2u68M75AxEoVZKIs/HzzKlBIY" +
+            "SQjCO5zhcTz61PfgkTd+B+Z0kp2DaqmIHGF2tyIDkifeQMB0+yfwwof+NOju/4N5M+IMiqeGHYQYicshybFf9vVfO64eQGnjZyoL" +
+            "tcpuVXTb7tqUF6SIA7LDSUUdgpmOAqA84MeANgYkGkCSMAgVCU36W4DBzMjVJgcVylgA1TzQDJEcA7QZX8fZx/8qbn3kv4bwcwCd" +
+            "YMacVWv+lt2jBBA2eWFSZmyv/ju4+cXvQ7r55ZjOzjHMIyigGFBua7ZSpagti0agbPtlplO1Qsc45xnz8IV45G3fi2tP/hkIHyMR" +
+            "g5LGKoNAZFsDBTMmMCcQZrz2/Hfi9of/HIbdxzCMA8Z51gNBpVg9wll1hHWrrva18GN9fjPZQA+ARge6Ka99HZ2DEHjbRRjCnNUc" +
+            "Z2mTVaCAZgYxQ1JCiurHFs/M9D5UzwY+0M+lGrzouYtmFkFcfYgk3JQt0it/Fy9/8E9juv8rQMpW1iDAKGX/vT0NGjDLhN3mnXj0" +
+            "bX8Xmyfeg3k34+puwslOwPMIlg0GTLD1sTL7ltbXhhOOpoTpbAKu/V48+kU/iuPrfxjzBEjScFSr2+MnB0AmCLbgdBu3n3sP7n/0" +
+            "L2IY7iKNBMGsbWwcoIbtrJ8u0bXeC1wWvZdme5AwKqnMqCr8gOJPsv9lGYUOQIEjo/gC3FloaqowSHvIkRGSODNkUJn7G+pYrL7u" +
+            "a7OxM8C4N0zYYoPtnX+GVz/wx8C3/1cQjeB5gxkDJlounAw0YCunQHoCN970t7B55jtxmx7DDgwaZwwyIEmWFAnBMRjr1rUnFsI9" +
+            "2mH7xB/Ck2/5B5Cj34VzmYGRQRoPLEqrDQjzDjNtkU6fxWsf/CqcvfD9GLcM0A4kc9EC0vhpfPW8hhoXJYGotlTmCfitdq6ag9Es" +
+            "b13WAeWX0oHceZidjsYf1Gcgt0J4OaBlYGspQ46PwpEngQH2JfdezwgMq6Ca6pX1pJ0MIkw0Y6QBR7sP4M4H/1Pc/9RfRxrvYSZk" +
+            "q6FTb8JRtnzoFNef+i9x4+3vw53N74TsZmxlhx0RZsV8YSR8QIgGEDPu8TGOn/4ruPHM38e0uYbEZxiJMAiDRJUV7bQ3BYIdKA2Y" +
+            "7/wcPv3hr8R852ewTSN2apwQExKrqlkZE5Mk5YSGi1MPz7Xrd8Kkf0BZONQdIUoXUZBcZIxo0yQOcvju1kcEWUHMZW+zvcaA1GOg" +
+            "Ol+QIxsPtPQN7E8SGsO65UioWVcTHM0TkjCYsuPuhF7B/Y++F3d+/S9hO70KQsLsq/l5uWACgYlAGDDgCMKMk5v/Lp7+ou+HnHwJ" +
+            "TnnGOAOQAUz5NHubrRDB0bSBTDNO05vw6Ft/ADfe8E2YKO/LGrBBkkG94wCEkWYAPGOmHVIC7r70Ptz60J/C9vz/g2wHMARbmV3q" +
+            "ZNU5wywPw4S5g/Og+gJ1j38oXk7q3IWvhwlnRi04KEsdYiDNxf8z2IRWLMQSvKseoZE/UyGOClOEa3ljWsFIwvlEnySZWYQFM4u2" +
+            "U5lIn/XAJLL2rcwaXarI2fPzpKEimKkiMahmlUiCQXYARmw3jNMX/jpe/Mh/Ap4+BKKUwSCG7GLA6zmQC8gzKo1g2WE8/lfxyDt+" +
+            "CvTwn8RuYmxlxmbOMcW7gbDDVSQ+wansMF357Xj07T+B40e+GhDBBsjbsxPBt/UQQJQ3H800YmDGq5/4Ntz7yJ/FkfwGNiCM85yD" +
+            "5bUNhMItBPP+xwaTet1txvWVmI1tjpRIanFZhLrJEFWOkg8LMzUdXQSDZJ9P9q5lCzwLZrNUyUu6MLXrQsZImLky6fK60IM5F0my" +
+            "xTEEHstSid3/sm8NK7vjBpykI8idf4jbv/wfQe78MxCNOMcAphkDbxdNTrwB84R58zgeeesPYvPGb8X9+RjgMxzvjrGdTjDiFOfz" +
+            "fcyP/FE89rZ/is3V363e8AaoI2Usw8AkCTyMoOmTePmjfxynn/h2XKEzfcltrUbQ/LXmsknADKTg+PTCPu38IYwXmN1BnKWdeMRh" +
+            "W46ZaBXWBZCYi0e5dnnU25rdkYbAqYBbKFVQUsRHS3oWSWCOOTXbzaMYyovudpKWVuTAfJ4w8IQbPOL49Bfw8rNfjfsv/SSOBBqr" +
+            "1NndMJyD0gSIYE6Em2/8Zlx969/Dq0efh/tyHzi9j/Ndwvbpb8ATb/1+4OhpzDShe5QsE5BOIXIfIyWMd38Bt371j0Fe+Mc4GUac" +
+            "6plLuQ1F4pOuJZJKHJlj4yxPYAAsq29pcccuF+YQXXEXDUmOviCzug0vmcozyzwpYLYoRczZMx229USg06crXrZjz0RQNg2Yy/0w" +
+            "93Pd+XYMHkvZUlR4v8ZoQdeXqnThljgHaaURV88/g9eefQ92n/8h3Hjjf4UJNzFgRgzCYmwBOcNGBJARO5qxffyP4Ikrb8PrL/7P" +
+            "OMMdXLn5+3HloS+HyADCmW/PXnbOjElOMA4Jp7d/HLd+/Zuw3T2Ho+EE4AnHPGGCxYmXgwqsJAu/iBjH75ECXhVEl/GSeDkuyZru" +
+            "57wbJ076BdpQp7AVZgbO2B1rZX7bA5ayUvUGgwAOh2wKSz5GltV01XOFWATbRi11qoLFqDBDfRUJMucQTkJmCg92RKCjdA1AepKa" +
+            "EEBTXuGmAdfkFu5/7Fvx0ukn8dCb/yowPgbmU1DaKCDNYaT52C3CiAGCGZurvwMPX/0dsf8cW+Q0Iy/zZ+yTadxghOD1578Ld3/9" +
+            "r+Cq3AKNI0Qs4F/BK+BnDSCMp49faZKrawEgM1Bcv8tE4QsJkGbOsIxijE9ELiblkuMbpbLUa0RxabkFqKUZCHtmI/ioKZLItfEU" +
+            "UCk/Xa9aEVRm08VORXIrLKndv4xKNgmzJNd/sgL1nB1MM5g3uDpMOP3kj+H+qy/h5J1/Ceno3ZiZMaZzkIbIWqfmwRnh5qMxjuMd" +
+            "6/wcLcCqUwdsMMyfwK3nvgv3X/hbuDZMSDyAp6zuynvbQ6uavqmkjTRMYr8l/F2UWklm0s1tWZ2Mpu5Q57XXdUXaquIZGEV0cJwx" +
+            "AhNEkRZana0E2OZE15txbcy2OZskW0u59tLSfIStVIdCAvAtfOEhI7Jcs5mrdByLYCLglDbYHO2Ae/8It37pl/HQW74Pm0f/bZzh" +
+            "CIl4Zd9nKuV2kvAR5nSOmQlb2mA+/xW8/OH3gl79aTwqhN2QMJEUEW994w5YFKZYFF6ArY1LUqYy6XKgG0gZRLussm+kc8B4GG9G" +
+            "VYeBbSVBPQ2C5LFAewa5Jchyx3WZ1ktKIf8l1bV7u22l39bJWgugwmQCmK3Pc650ZoJgAgljJwNkHHH13kdw50P/Ae595n/EgHOI" +
+            "DDjYWRXrS2cgIWzTBtPtn8WtX/5KpNs/jSvDAJYT0O46RrH1q/hXVNMyMrATVhMWsO1zIZ3WqcyaWd0AZcxEN0EYgK6lm9OIOgIg" +
+            "3rOkO1PJC7GfVZL6u6jjwEGdzoqKUagQemHSwS96txIx2bFoZdoJrgoeagxHpTwm7GgAyYQtTyAeMBOBN8c4me/i3rPfjOnex3Hj" +
+            "Ld8K4NEMMEhQ1q2soNbaEkB3hQ404N5L34/XPvpe3Lz/CjCOOGdgGs4x4gxpTuCVfVuVUI90xxoDLJAweKurA6GsbNlaWaV8B+pW" +
+            "d5Q0Vn9PwlWMYasNhNEDxeYiU21nb++NdiZSZRb1dheCoTrTdbiFna44vUrKJuygk63iCsmIyHlKxbq/xteVdHmPu9E9qKNuBmXE" +
+            "hwGYczTjMQnOPv6DuHXvM3jo7f8DcPQ2THKKjaSgly3ttJ4NZrmHhKugdIpbz/13mD723bieTjGNI0TKQqwL9TWHX9TPnkdxWLhV" +
+            "XpclsEVWX3JoyyQNtidoGAg5LTIHEwp1/I9oWSkwU9Q0maZK3mcfEh342u+15P6F0N/2PcqQQxOv4oJGvDmWjYwWQJPlTaUXMhab" +
+            "AZohrFB5C/CL/wteOf0Qrn3x38Fw9fdgAufFCFvNJ1EwN+OcdkjpKmT6JF768Ddj9+KP4uYowHQVc7rnYSu1BGub0mEokzIRg0Rp" +
+            "QKU5ZZX8ot5VTKtWWGX4oECBlSfDxOxc8+qlCecwdet/y7AMMXNJG2MrYBU+MXXIGlB2QWPr+gsBPcxjgL1kK2jINwYa3pgzrRa6" +
+            "SRrvZM+MfIrt0YDxtV/G6fu/Gnj+JwBKmDFDZAeRHPjFEJxixEgj6PX345X/908gvfgjeBgjhnmEjHeVzqTrd+ubD61P8kY9Qtzd" +
+            "63S3mDK0P1Fx/O1PtqdLw1lRliygE9870bb1cMBqnfG0vofo6j73j3co4mvNAlFimIpONf9EKvx14ELJMjlI3ENIOYHNdhtg2alm" +
+            "sQBupiZA3/gsGJnALNimLdLuE7j9q1+DK/c+hOM3vweUHvNiEoAtnWH34j/Gax/5FhydfhjDcIxdOgVoAOYTEN2vJl7VmDibbT9X" +
+            "sC7Cfpjqs2ovF6tp1XpbJKmMmGz5NSBdr+kQFqkUrUW7HvfIK51jEWNF7KpDuYyHSRSCv1raO0CVvYg4HgKgp3dkCy/twUBeha4K" +
+            "gyk7BJtcDtiBMtuVbIL5WcpTlLJkNMaJ/UW6b54lv6OZacZuIBzhFOe/9u24d+df4MoTX4rN1XcCuAI++wR2L/wT3H3x/8AVegFH" +
+            "aYuJWb23DOK8L989ywE7RgvXZr/72J2BAo700agH0Kwls57atyzC+8T8VwTiQRucMmbRUGOL8szlCyifCq+aUyoVajRw9N76vJb8" +
+            "wrk8g7WRAn/1kq3iR4eheWS9tKC2wUDyc4nD1iAJedekmor2JOTSpcLSFQeUDox63JdAiDxmhpoCJIUIA+1sUbBNRDjazLjywv+O" +
+            "08/8nzjd3kBK94H5FIIRVzY50nHifHpI0qPM/PmWWAkD7Q1ItWWErLpiX1JnsETbpGO9F1+KdoYdAub720OxcRhS0GZidPfKdIKt" +
+            "SXlXW6WCYuGkzGMb1HzNi3LweqtZfEXXGU4ubGybeGbvYFLpwiT1CWHGyQTnMoKpKR1UP/CvJrKI6PyU6P/+KQm77QBJgoRXcoQA" +
+            "pVz/nIPiZyTFWsWyqU5SdMkSVGhFfBTvCAzn3AKEwVRORAmxwcWdahNevfMmhVvGsH5zSa1lm9YQFJM9cI4/PTpglbpQQPECirqw" +
+            "ba4SBjRKrnh29GE6OoBixwGUV6Nz4QBRlsDWelNj5hEPFgzBZqi4yi0dXUus+FLgqN8EDJpHbCnXYcFVE006KISidOw58f6qWx9U" +
+            "kg2IGLWBs1hcFeenbeNCcaKJllH8QK0ca6qGwgyGmvdKH3cGSPNBBVb0QlvQasR1LiDJXvdEywy2dlAdZwuTQAiv/tTOo8ijsbMO" +
+            "TL6Y6jXVE9PUktLTvhvLHrNllPygniprai3QVoBtLa8JyHu5JIdyTiQQyrE/pEfdkHBjjRtRDUUmAhB5oZ54kDLrA+IPklSLIZMm" +
+            "WiQf0LkCfxGg9WctgTUpwxiNKdwvjE5FhNkkFsLILunLCq1AYOd6J6KiPlxrUKWIichXy33ToQLovGaSD2hhksVhtdZvIwtGRgbT" +
+            "aiWV0yUK4b5BNKEAPpRsbenWKgOl1XvRVh4cdW+SS1mvRnexE7oSe18snddneeLsanBNEvbRtEkpQuUc8wCiK7VkC9g6mRMTRgHY" +
+            "jQwgcr4dTpWMMbUvDBlESzGFjvbL5AG8LZgpEoRi5XqPOEogo6aCJPnSIH6En475IpE1SrRcEXX0xbKb0TII0YjH2Mh+RUVNmCrp" +
+            "5nf1FqSyYYrQ3kU6QCgkP5ZFfPTNvPZiwmuqHbuYehEcHJFoNNnujPLbknYKL0m3EFYXWB4LrZBBZ/5o+KYMRQUcFgNFOv26r54u" +
+            "5eflBpvtF7Q1x//o7JHSeUUzBIgaJVJNeL5s7+ls1JJ/8T3ZjX5eNgG9nXGOoVba5EB+JVVqOTAJBXd+PLAij5NkI0eo7Mq4cHnI" +
+            "fEeqIaIPyWkwZqjVumBpK5rlaiOe1VwKfqAwaFE/L5MWbKEAphPjPiy3kJoymoH1EoWAOZ8pDQFIzT6zbaTznP+MfEWAzCU0Jb4O" +
+            "09fwKmHW93T6WT+B/hKH3QGvToMsJfay8JzXBoNC2ZV6q1WNcNI3BxgDXMxAUCiSoz1TRWtMJMvxltgHdo8DjtCbYz7VIsg3KraA" +
+            "F2Kv69QRcLWDMCAFQZdOZ2gssmVZa3TusEEy2xiWyK4CKmIehfa6j8n3KsWBQRBmbuUZxxOCGV6nwZyl5lKPUi4wS5S2ds/xH8I+" +
+            "eidcXBe6KnVVESRXVK9QiUSCWRhjiFpY9KEQYiAczbWgdk0ZxsNDcixTSCRt/iytyvyQHJFY3lMqgDBkJtj73v3JSpqUPfDlkrSQ" +
+            "RI8QSb5KLi4Ym6YLF6uDGZRC+JjqWqoYwFpXGKJ4qal+rhFVZO9DoNbbXZL7QNR6E0Th0HlKLL6ZMtPZJjyJA5hjnPy8NMlH5Fgs" +
+            "EEem6a20c34tqe3hqoL9qHwRKv6cGKrBNrls5R1BHZup7iGt2t+2jypIBivbnhzdXncdHBdQC8iC8RjljlrOXWmkhBT1cyG6TO4J" +
+            "VR6uU8AuNS5pF3vJ68+vaChN8BlfmV/1c/bNLWQhjbosstOYq3V9VEtCYdZGhJDbWK6Q0hWlWSmrMHFork/kgzC0cT4VaSNRLDuB" +
+            "Raq0UahOpTvi9KZO0JGjh86VV6orieIahi/0tw9sGXWXJqRnBwaR102U8Q8rOLTXJsTq8++y48NOxwiVViqSTO+52V47xEr5QcWa" +
+            "4zLOBC/CZqc9o/E5DvDJcaFFFiyaGfW8lKNoFpgmcr7WTUaPh3ME+leSSyEK1IuVn+k06Sed8uKk9pV8GNMDkIRxweEdmlK8JILY" +
+            "3ioWKmABADUT7E3hOZFqqACbkeKSDcDy7UfNBFm0I+5JUQxU5HHOyMLB4Vjjh5ojpM6jvRzBaE/O5Ur0euu4jQWGSE43GvMMyU7j" +
+            "GZWXukouDzQkmLPUbc97ktxg5cfS7nqC5WAdKK6LyzV5wZ0wkkVx6ewWSrVoJipq0AsnHxBf3pAEc9/YDoYEQuIJJNkDFgPPqjRz" +
+            "9kVIwjgLotmevxtuqPu5mrRYLq9ksWQS0q7YiIi3qboXqjF1aStmUYUYKBafTbF7Q/2rusZlWR1CQVCcVgZUsMGMhO10CqQNdmnG" +
+            "Rg9wyCLGkFSkOR+OKbqUUXRS1Ou6bUsXWyOQp4rRs4qbVQ1aFwh5PJA1tBkkCpm7YhYovdp0BLLf1sMMURVdigHAKWFgQZqBHbbY" +
+            "8oQyBY2JAlFWxWLqSvkK5P1pLccaUEwEWyyz132a6rXt2eS6k5bER3BpgmchFMR9LIuJI6VPKHhl83mFgdFFQMTYkG6IlGOczDuk" +
+            "+ajQ2EmmLvf54AiUpa7UJr4J+jy/8vjlMwuadkh43ZObZwFLOMygAl3LhIsCPndwXAzxGWEnmwFdEeREzglHs+CMbBbFWajNDTyS" +
+            "YVrACQQs3vvaerRL9wDxngsO0nJyHI15cEtrvN8WGC0/Tk154fticHqTEXAXv0l761sWnKcRG+g27M5bjWKK2MWOSCjQIDAnhx14" +
+            "FY2Wu7gUpWUgCEZbNoiONkpt50aArGLbmdaGu37G1Fo2HVdCE3ViDze+APe3z+Dk9IPYbE/hSrURctWWaQn2mAnPDr+E7spNSdWv" +
+            "bjIvgudYzLyV5hAWnUzNlxxSu1JxH2apr4aQZMI4n+EV2eDqY+9qa2iIASCMshNV4CvhYWIag8Y6s1QsktOMGnOSekBaEoyVF1LN" +
+            "1daMj7NFpHSU33P9CR1Yyj3FOSpOKKiEKiUwA8O1t+Pq7/l63Hr/DwLTSziSMx8Jx7hGW+ggCv0nlM8vzNeoO4iC5YB6o/Jj+e19" +
+            "RJWUiafPlokm4fGgsqkuXBpaRocjsY9NWrM229SGedUJEwETjTifj3HtHX8IV575crhqqfrUfrGeHCv5yD2xmJ8wBo3JvlSzpX3+" +
+            "lmoRPSBH9FB0jjNdV+JbMBrwjvNle0Q/MSR6tJlBtEGaE0ROVQ0s37I3kGQ3+9v/Mzz0zB/EfPoKZNig4I5Cy6Lf26+yuNLQWKIQ" +
+            "0UizC9MiVGP5TDHHyz2KYlSi5iz4iYJZ3RTm6XjmzIzjNWxOnoaIHd5Zm6O+4YknpF021ioHSyUhG4UUBEeJ2sxqLN9n/W3qbdQd" +
+            "LNIU1vBNmYnKhRb8EyrNE6/MBsEAmrYA7kBeexmE/F7idhux0IQZI2YhjNunsd08Xb1F2YfDccY+5WN1158xHfyu+gdIS/laHWMA" +
+            "QnHhdCBUw3rlN4UCBDN2PCMR9OXndX7gHIQj4N5dzHQrn0cU30Ycwzn8S8FEWX2VawVW5tjpHEUurtbH5YJi0E92Raq7+ZQI5esS" +
+            "kdiMLGVn5MDA2Wd+EUd8DqZh0X3EI0YQhrDpaeDY7XX3QHrd3bnnPRGe37N88blIrcXjKwH2G1FhLZ4OOZZUsgKzJKyMsyyFqZwL" +
+            "OT//LyGnrwHjsa5pRdW1eNBp8G8mVIJ6W+QS3Zm6mBJ2v4lup3Cb42o8oEsEpZAs7O5hxAle/+Q/B7/2Sxhv/k6448jrMvwkuqJv" +
+            "1ldfs9fsUwinZrDQ5M/PGE7rFFgKtb7Jlzq/K4Afyms3MZsxENMoC7aPwEDvLRkoOdFj974g9/nIW2B4HWe/9lM4PhvANECif0Ha" +
+            "pzTgvpWJ0UiB4aD4bLbexvz2FSBioUUcjO3SMF1CtPQdUPihDU4kwLjB9s6ncfsXfxyP/VvvxI43oCQYicFIuvjH+kRuCFUbtjvt" +
+            "rn4v3Xd1M9vnhmayNMNM1jUFo1TlUGTeGn0Ondpaad5Ehlat2ScdPSzel88zqiRnqHPQJJDxGPc+8rPAb/zfSCcb2MEXXkEwRrqh" +
+            "Jw6s0+L6Yt4RMJZFNL2TTRH9mrPzXHdWdnBHEIrsBQ6XEgiznGAeZlxPhPlf/jDuPvEOHP22rwXNEyAzaEggbNAGtQkNNaFYE+zl" +
+            "3qGpWgYmqGhJTZ48n/enaoEHADJArwjtKCw5jN4eHoJfG3x5J/sFGKKnj0wvvh+7n/tG3Jx2OD3aYJS5Lqjm+XBPVxZEOhIp0O1W" +
+            "KEMSMBK7o744Dl1e64eqJwdPQX6b+7s7+4UhtMFEIx5Kr+D1n/kWTGd3Mb77PTjFETYMECZwxdvaiLYwz0Jeb9MVWLJYj6ow/2Ut" +
+            "T495rFNlNQ95mX1q9tMU70kZi242AuEcAIHlBKCU37nxqX+O03/y53DttWdxvh2xPR0hg9T9GZhDKvhCpY7epsXqvv4WAu3+2rVO" +
+            "k5v5T2HbDVHNQOY3cQ4sJZDM2KUNZhqQCNjMd/E6XwF/4Vfh6ru/EvL078I23byUBPmtlJPJyGEHzK98AKcf/nFM7/9hXD//FE6v" +
+            "HGOaH8KN3S1MyXxaBfjGSWiOwbpw6kyuJVjklEBTYKCyEtuIZuK99wmk77SKWp3AlDDyDkIbAAmJzjENAJ+eQTY3cPbkuzE8+S6k" +
+            "o6sZ6JGVtrapnirQ7lhEDIOtTVm9R4L+e9br+oQ0tjaghaps7dxaSpADz3oa9dvSD3uV6qN3t5Ik56/j7M6zwPO/hKuvfgrDZgQP" +
+            "x0hzxpWiIYWL5y6S9g6s+/SaT05AoPO/dk18FdYle9hHtaazL4qURz6AgjxUgGC2GdEGxBPm+bR+aZ2rTK+607ScguW5mkelbGNN" +
+            "1M/02xbyXiLtU6aep8Wc4bsxn0ULRlrNRqmArAAYgLTZgtKJbkyY9VUQ+Q2IbRuStP3R3wTQhoDQooUAiDQeyEBwhdYvsG8awnpH" +
+            "+yYwRKMNS9cAggkCQhquIG1oWbwzR29uWAN7LwOvaZHA/dKMUovjqjZEgyLkqu51kpayVyW3OyKWZZQFzhiFYOdnR0+WhVqACZg5" +
+            "7yeD5pEB2W3RGAgLdVXauVieCf1UHV6hfZhSwqhiQsFRKIBKV8hiIFfgYcugEm21eLMMlLnH4/PcZKvW4vweo13zWlbFYU99PYfq" +
+            "F/CKXlvOsyUq7NlGljM1OYJC07HubQvyeduEp0RXAXOjimAiKliDqp5SVYb133LMbAXCJnipntzfFa950lgqYTvmt5dJSocu/bcB" +
+            "iyxicuouuChFC26BsfYJQMM9HSlVHKChrNYuiKy9iKQss64tPa2GWRJsoSSAykKT6Z9eyEC7qFnVoUzNy961U7xd8vWkGiPHRXX6" +
+            "Mva3SDOWOvn7vvvMMwlJNxa6gg0iKjRsRd5Ujba5EmFnL/kGkDigEbQsnpVmZ4C1r15c7TY0XKJFB9ZAMl7rzjqTUqtzgjo326B/" +
+            "Q4F9OotPrgdse484aNWyg4QLdPmmwraMCFmCICGgbArtESK5v2eZ8+vR8oMWrV0aVJ1g0W9BPbElDCPpdqHqEUEcats6lHdl1tKv" +
+            "sGTfz5S30KDE93B10/O041UWiJcM1MYFtzVelHoSwGEAKoVW06VFJ7JDNmv9lneY7PcMG7OaynKZQLRnKaNm1mq67DGSfAQT+TkC" +
+            "OoDNUR4u/l1flTYvTPl6Vggv0X2MI4KpH+P+vcizIwVVpDv9Udq0+iqknnrByrUyfQ5bhO33eT0JW3VdERUkflwFj7FJ5ZlIV9AG" +
+            "pPdif7TM19Dco2nfZCpx5ZQ90YAoUM6ZkzNSzpdSCbP02ZqWLvoIWsyKqLKIxJ4BJBDT7XwxOhcNa5F3XNcx2qSz87QnkpfSrc3b" +
+            "4+COCFkAjX4flN2zK4MkDaAFutipnaC258sPBEOWavnIG9su1cGMM9flETweqN0OVbWfYnRXpz98RnS2kCyuNTspqrw+s/bP48pb" +
+            "Wg628eCpQFIhMTKXMf5crixG/mJNVOjeT23ngc7g9J6zOdRrBJaMsVqfPR4lh2l+/bCtSsa4fYmyJNq81H6vJ7GJNKje1AiSBq4H" +
+            "KCwolqLs6VTzSfjzqKSD1VABRV8CsWtGLiPvQxr6DazqLeqKuzokwEmC75zYF5DY0djLUjsYaiGIlK5YUR3X3bYhXG7r7nj/6/MX" +
+            "xYO9Yv2k0sRfW9kpctF+Lx9hvaw3YRJGcIi99R2pgXmwBirbVFTLPklT1L2dvtG9CwD1YZsNsF8r1/Oj0SiSfSm95xuB2zV527wV" +
+            "HrRLnTXYWF20kmriWwYSHwIH4Y2pH4Ur66nxGSypOncJstw63WlCc6PQtI4ms5E0WgxOzbUmFhQTqZRqwVx1AMOea5GuaCG5TvYB" +
+            "74HYQBNhsQjendEUP6QM0Armal/pkNKa3l8BlftEVriUQAtmjXnqY+/6at/zcMnj1qYyjNs+gTH3+8dzPe3mCa9Pml03EJ/co1sZ" +
+            "XTFeiPVqRIFZ/lKt7dgzJC3f1pXHBnGom+qXOi2S7Z6ssgQs75crJtOZpOdG20SIZBW1piw3lzZ5KXucm75bpjNIEn0wtMJsbZP5" +
+            "4gH3Ny9X13JhWRD1woL7NBo9pCa/ZEIrMv3wFu//nD8HlFUnThicIUXjxumFELYeCw4+90HIUoFR9By2AyDla2HaOpNt8GPwsmMv" +
+            "ivsqRNskLWK+mTWt96KKlwlNAKBuCm/huj5oJU2z+bH6HqV7vCXtBSz5wug1cto2hYJpJb/o68bjEEQV6mxABFAGxiPN9YAs1AbU" +
+            "fW/CiDPzCA3NDLWFPCw6c9Z3csZYIjbT0a9JWIKoZ481wiRfT231Z+xyls+ed89RdG2ZOolivUmoYiDbfLdmKi/LDpcW9VF1k0gP" +
+            "V4AG/pq/17wrLEi2jdsGuQFkfkYTLw9SsMlQNkiIvjmyJHZLmHTyAaC0/209XkEAZyVWtpkC8WfjuAoxj+EQoxJTLREcNU+WT4Ef" +
+            "RUNFz1+cajoTqWtfJL/ndQ9mqymxjqslSFbdWVLtOxqwlW51ao6fqwA6wY+80SuuRdyJSuVgTscSraQuYk6M1sXkW2Iwp7/CRyYo" +
+            "Vl620iY7oTNLL3O3t7kMjC9nIMVGr816xQe9s3UM1BNK2S1uqemNcr65TwYIM01U+xEgIsVximZeSC2VXIpJniQ872kfbDLumSju" +
+            "9siTJfalLXOYDiaEsxz1srelOx8o/A9UBkUk0bSxx8Un1A+W8rIVdhkT3QhFL85OVZMU5qpjbvolSsjg5nrLFBKeakHoXs1VwEsV" +
+            "IxTyxblu+K+/lKkYr7KUYvV7cBAArILakLxoM06MOUvRBqOIlgxAwe/RtsDbXcEOavIgSKp6NaJFtibsOm/rKbVU5+zAZrZUdLTb" +
+            "X+L7x20pwY+Ii8xhJmgFTJXURqJWY74QrRdNANKxNYzS3HWpp9igcRCKqoQF8KxoCHVdmNY53tpibpPUqldjHFUhbZyWLaJKKbIq" +
+            "FyiqK1qzdj8uKi9CXHrOMSI7aLypcaWB7UyIlXe7JWAoI2p1H1JVm5a5dtxGTcDFyTqsI94rX4oWH01v97F0mNmLa/v2EJpW6LRP" +
+            "AlC/n6t0fOavcoe5XssSqZlhWY2t3PcJ7WqlBZ9kdenvje/5PA4Ja+hlKY7Imqh+HfGafh5qmveoW8FEvcVdv2czboW58o+Wblnm" +
+            "jy8y6Ui6Xt2LMhePrvR3YOoBYbHb8xUxblYuUE7Gi1isu0qxGNcaxpgDeiQMOouWATUHwaNOheIiMHZMA/CcW5ZlLAD6Urv2k+GC" +
+            "dvDssXC9RBaaZdgxv3sr4EHKtKQkPU9QOgFci10OKGcq9pyUpZvWx6I9QKs/XrbK0I7FRc/tTybtRnuBfMthlu1Bktiij28kX5ZX" +
+            "z6SQT5a11i720trwSMBYS2aJgNNcEjEK0bepNAMv7Y9GslQaS5CDsJqt/+VxWRLmbWprJC+8RBM2fSlLoNwbr32S5DKp7i/9FMII" +
+            "fe2jcygi6FrXo/sSJWRxyrZlOT6/tA8WeKZptGn4eLM9DKQuPzOJHwhZSce0eK51Dq8yQJd+rcM4eHE70E12zvQFU168wGVe0eUG" +
+            "qcFuv5Ag1S85hkVi2Z5AQkqpMkRIkA9XWD5amAmAi3iAyvF36/2ZeUKA3svKXFqz+VvWsUG/WeVtNyTLjpFAVKX54gxaVqi0NW0L" +
+            "KU6zdWRYrKBKMuo9E7Y9fOjqF1FaIXRYoIVSDuUVKS9TsdP+dca0jFOVvWh/1QhUOlQvJkol1ihgNX9nql2I8Deieu+SGS7Cws0O" +
+            "UcFb3AC23F+6GBiAX4ElmUncuujFO3dmVBs7XQWbuZu+R2yfcaTJYc2mTt5OaRWz2fPxrJ4Yc15bfj0iqL7fRBgksWUeNH1fPu3e" +
+            "kvh2LAvrU2ecDT8Kkh3vQjUjNOWXsTLxGbf1WJ56QGMn1x2SxRNRgjDr814IYt/E0vxSo26WQCX8Iiwn1wETsCdcW+16WYVQPWcn" +
+            "2rcHYB1Yer24TWWixSIaxjN/1r7yI/ZdXSd0a5X0nOjoa6CVGVpdq6VG/WUFHyyukKu52KDq2F4Y25CuNTWl9KRFq846c2KpvmKs" +
+            "yxrmW5EOzezsrlK0eI6snRLaebFUr73jLRXrqrcqQ9oF5DxmSy+1LPoyFKK2gEBSwkh7tnz0kgvdNm+UJJZ3IYGoOrW0uxZT0Sph" +
+            "VjVlU8FCVhp3R7BO3fe4LNREp5zGOUUc4rStbD8gwkpZxuzEAy/z/5K3BgYV1sMp6wdOXJRqEyT2o/Vvt9f2vb8TZRKMa6dHXDYt" +
+            "TdEuXL1UIls5p84Ldhdx11io1YPq6FzjziaC5c6YZSWJBrN90Bpk9t1XxALTLtaZws/LW08Lqpqyo6boa43DEunWZunE2KykfUsS" +
+            "Zd1Giis99cqU0JAV0oJnNi9PldNISziFlm1xzoRq7a1ual1m+eyHhXT74gDpRuqbKa83iFjFG6CfcEDeLt7GfVwFcJffbVv2xx9Z" +
+            "XoS8YQwFB4e0tIlyPFBdQZ1hSWhmDsZyv5AxTil8saW2PY9wJS3Xy9wG8gp87cqdgOEghcWKaRnUuo7+DOwpkGW+HnNY2eo7QXOw" +
+            "N1Bbho4H27LDb20La5ytL/5iGRDXk5zQl7J4IJ+/Fr2Y+haU391pYhStLMWMfqyfz+Swmm5aIhKqQV3SYAJ/ZUIF6MIgu2+C3Bx2" +
+            "4hoi2YN9YmOagWg+c/b6PRMxsyOlMPOgE8IwYwu66z7r7IMTrcvFwwwiO5QgMEigNPmEjZWtqzAH9hgqfo9SNZ9hCbWOw7pehZe1" +
+            "HKn7Izcl5ZDfFl8jjF17uoNkzTDGfdikDSsr1FVZzRh2BlSWUismezOx2KuWmjYW3qutgv7M6EiyA6RwtZ3IxHeYjRUp/YZXdBBS" +
+            "1V9xN+w+csqc6OXqta1jaTUDlDDo5HDdCEGRXPVDpQ2JrD/WKfZ46VA5QT3RpbNyrUmaylwvlTyLk03DHnVTdXXSKW5M1usj64g2" +
+            "9jmIg+4RJpdIeQ9cqspp35V1cDnIEju+4dC+r8JT78pLgtfusTBNWUQL90ax3hrNEEx66px+4s+b1vBTXEoxZPFA9d6wJteicrvX" +
+            "DmQR15cqZ5GkCy9a7HMoGxm7l98UJgseeEB7qrpS26H+w+ndk6t978Tq45GWcGZjNQY1pts3J4sDsp70BAAzYRTYgmc9IzuUhUQd" +
+            "TNmAVNSDUmb4Oqi0sqk8tGyQFtHdf0+BwVSC2bpSqwZXd7juu7cipS4qr6hrY37p9k2F6x20eSZPh7K6QfiKtD3WZF9qJmTnYW2x" +
+            "mqYcZz1f3R1aImBJDp4ysN5/SmuvVTlv0pK1gwgAeLXDyz6ltNpLloe5MExkFF8OWeCaesB6FRj+W8QaQ4Wi1AH3McPaJDa64rMi" +
+            "UgXEE6UMylGsK2pdIBT7p5kkzWfdV420wfoY+t6+rke/LochEAz4/wF0H3YOpDUp9wAAAABJRU5ErkJggg==";
+
     private static final java.lang.String TEMP_CHAT_TAG = "（临时会话）";
     private static volatile java.lang.Object sApplyListener;
     private static volatile com.tencent.qqlitepro.http.QqKernel.ApplyWaiter sBuddyReqWaiter;
@@ -5571,8 +5819,46 @@ public final class QqKernel {
         java.lang.Boolean boolIsTempChatTypeCached;
         if ("a".equals(str)) {
             java.lang.Object obj = methodHookParam.args[2];
+            /*
+             * ===== 在这里捕获会话模板 =====
+             *
+             * 背景：邮箱卡片 / 临时会话卡片都需要一个 RecentContactInfo 作为
+             * 「字段模板」，用来克隆出字段完整的 ChatItem。
+             *
+             * 原先只有 rememberTempChatTemplate(list) 一条捕获路径，
+             * 它要求 list 元素是 RecentContactInfo，但实测该路径从未命中
+             * （日志里始终是「会话模板尚未捕获」），导致卡片永远构造失败。
+             *
+             * 而本分支 args[2] 已经确认是 RecentContactInfo（宿主渲染单条会话时传入），
+             * 是更可靠的捕获点，因此在这里顺手记一份。
+             */
+            if (sTempChatTemplate == null && isRecentContactInfo(obj)) {
+                sTempChatTemplate = obj;
+                com.tencent.qqlitepro.util.Log.i(
+                        "临时会话: 从渲染参数捕获到会话模板（chatType="
+                                + intOf(fieldValue(obj, "chatType")) + "）");
+            }
             if (isRecentContactInfo(obj) && (boolIsTempChatTypeCached = isTempChatTypeCached(intOf(fieldValue(obj, "chatType")))) != null && boolIsTempChatTypeCached.booleanValue()) {
-                rememberTempChat(strOf(fieldValue(obj, "peerUid")), longOf(fieldValue(obj, "peerUin")), strOf(fieldValue(obj, "peerName")), secondsToMs(longOf(fieldValue(obj, "msgTime"))), 1);
+                String tcUid = strOf(fieldValue(obj, "peerUid"));
+                String tcNick = strOf(fieldValue(obj, "peerName"));
+                long tcTime = secondsToMs(longOf(fieldValue(obj, "msgTime")));
+                rememberTempChat(tcUid, longOf(fieldValue(obj, "peerUin")), tcNick, tcTime, 1);
+                /*
+                 * 新临时会话消息提示。
+                 *
+                 * 只在「这条消息的时间比该会话已记录的时间更新」时弹，
+                 * 避免每次渲染/bind 都重复提示同一条消息。
+                 */
+                try {
+                    java.lang.Object[] known = sTempChatKnown.get(tcUid);
+                    long oldTime = known != null ? longOf(known[2]) : 0L;
+                    if (tcTime > oldTime && oldTime > 0) {
+                        String prev = previewOf(known);
+                        com.tencent.qqlitepro.util.EventToast.tempChat(
+                                tcNick.replace(TEMP_CHAT_TAG, "").trim(), prev);
+                    }
+                } catch (Throwable ignored) {
+                }
                 java.lang.Object objBuildTempChatRenderCopy = buildTempChatRenderCopy(obj);
                 if (objBuildTempChatRenderCopy != null) {
                     methodHookParam.args[2] = objBuildTempChatRenderCopy;
@@ -6666,6 +6952,84 @@ public final class QqKernel {
     }
 
     /** 通用：按 uin 打开聊天（chatType 1=好友 2=群），走宿主 AIO 路由 */
+    /**
+     * 用 peerUid 打开聊天（临时会话专用）。
+     *
+     * 为什么需要单独一个方法：
+     *   openChatByUin 在 uin <= 0 时直接返回 false，
+     *   而临时会话的 uin 常常是 0（对方不是好友、内核没回填 uin），
+     *   只有 peerUid 是可靠的。于是从临时会话列表点卡片会「点了没反应」。
+     *
+     * 这里把 peerUid 同时当作 uid 和 uin 字符串传入导航接口
+     * —— 宿主可以按 uid 打开会话，uin 只是展示用。
+     *
+     * @param peerUid 会话的唯一标识（形如 u_xxx 或数字串）
+     * @param nick    显示名
+     * @param chatType 会话类型（临时会话一般为 1 或 0，传 0 让宿主自判）
+     */
+    public static boolean openChatByUid(android.content.Context context,
+                                        java.lang.String peerUid,
+                                        java.lang.String nick,
+                                        int chatType) {
+        if (context == null || peerUid == null || peerUid.isEmpty()) {
+            return false;
+        }
+        try {
+            android.content.Context app = context.getApplicationContext() != null
+                    ? context.getApplicationContext() : context;
+            String showNick = (nick == null || nick.isEmpty()) ? peerUid : nick;
+            /* 若 peerUid 是纯数字，同时当作 uin 传，兼容更多宿主版本 */
+            long uinAsLong = 0L;
+            try {
+                uinAsLong = Long.parseLong(peerUid);
+            } catch (Throwable ignored) {
+            }
+            java.lang.Class<?> apiCls = cls("com.tencent.qqnt.aio.adapter.api.IAIOStarterApi");
+            if (apiCls != null) {
+                java.lang.Object api = invokeQRouteApi(apiCls);
+                if (api != null) {
+                    for (java.lang.reflect.Method m : api.getClass().getMethods()) {
+                        if (!"navigateToAIOActivity".equals(m.getName())) continue;
+                        Class<?>[] ps = m.getParameterTypes();
+                        if (ps.length == 7 && ps[0] == android.content.Context.class
+                                && ps[1] == Integer.TYPE && ps[2] == java.lang.String.class
+                                && ps[3] == java.lang.String.class && ps[4] == Integer.TYPE
+                                && ps[5] == Long.TYPE && ps[6] == android.os.Bundle.class) {
+                            m.setAccessible(true);
+                            m.invoke(api, app, Integer.valueOf(chatType),
+                                    peerUid, showNick, Integer.valueOf(0),
+                                    Long.valueOf(uinAsLong), null);
+                            com.tencent.qqlitepro.util.Log.i(
+                                    "打开临时会话(uid): " + peerUid + " nick=" + showNick);
+                            return true;
+                        }
+                    }
+                }
+            }
+            /* 兜底：直接实现类 */
+            java.lang.Class<?> implCls = cls(
+                    "com.tencent.qqnt.aio.adapter.api.impl.AIOStarterApiNtImpl");
+            if (implCls != null) {
+                java.lang.reflect.Constructor<?> c = implCls.getDeclaredConstructor();
+                c.setAccessible(true);
+                java.lang.Object impl = c.newInstance();
+                for (java.lang.reflect.Method m : implCls.getMethods()) {
+                    if ("navigateToAIOActivity".equals(m.getName())
+                            && m.getParameterTypes().length == 7) {
+                        m.setAccessible(true);
+                        m.invoke(impl, app, Integer.valueOf(chatType),
+                                peerUid, showNick, Integer.valueOf(0),
+                                Long.valueOf(uinAsLong), null);
+                        return true;
+                    }
+                }
+            }
+        } catch (java.lang.Throwable th) {
+            com.tencent.qqlitepro.util.Log.w("打开临时会话失败 " + chain(th));
+        }
+        return false;
+    }
+
     public static boolean openChatByUin(android.content.Context context, long uin, java.lang.String nick, int chatType) {
         if (context == null || uin <= 0) {
             return false;
@@ -8043,8 +8407,20 @@ public final class QqKernel {
             long uin = v != null ? longOf(v[0]) : 0L;
             java.lang.String nick = v != null ? strOf(v[1]) : "";
             long msgTime = v != null ? longOf(v[2]) : 0L;
-            java.lang.Object info = buildTempChatInfo(template, peerUid, uin, 1, nick, msgTime);
+            java.lang.Object built = buildTempChatInfo(template, peerUid, uin, 1, nick, msgTime);
+            if (built == null) {
+                return null;
+            }
+            /*
+             * buildTempChatInfo 现在**只返回 RecentContactChatItem**（不再在失败时
+             * 降级返回 RecentContactInfo）。本方法后续是按 RecentContactInfo 的
+             * 字段（abstractContent / unreadCnt / unreadChatCnt / unreadFlag）
+             * 去写的，所以先把内层的 info 取出来。
+             */
+            java.lang.Object info = innerContactInfo(built);
             if (info == null) {
+                com.tencent.qqlitepro.util.Log.w(
+                        "临时会话: buildTempChatEntryForUi 取不到 RecentContactInfo，放弃");
                 return null;
             }
             // 预览
@@ -8970,379 +9346,535 @@ public final class QqKernel {
         return wrapped;
     }
 
-    private static java.lang.Object buildTempChatInfo(java.lang.Object obj, java.lang.String str, long j, int i, java.lang.String str2, long j2) {
+
+    /**
+     * 从 ChatItem 里取出内层 RecentContactInfo。
+     *
+     * 若传入的本身就是 RecentContactInfo（旧路径可能返回），直接原样返回，
+     * 保证向后兼容。
+     */
+    private static java.lang.Object innerContactInfo(java.lang.Object built) {
+        if (built == null) {
+            return null;
+        }
+        String cn = built.getClass().getName();
+        if (cn.endsWith("RecentContactInfo")) {
+            return built;
+        }
         try {
-            java.lang.Object objNewInstance = cls("com.tencent.qqnt.kernel.nativeinterface.RecentContactInfo").newInstance();
-            copyFields(obj, objNewInstance);
-            long jDigitsOf = j != 0 ? j : digitsOf(str);
-            long jAbs = jDigitsOf != 0 ? jDigitsOf : ((long) java.lang.Math.abs(str.hashCode() & Integer.MAX_VALUE)) + 900000000000000000L;
-            java.lang.String str3 = (str2 == null || str2.isEmpty()) ? str : str2;
-            if (!str3.contains(TEMP_CHAT_TAG)) {
-                str3 = str3 + TEMP_CHAT_TAG;
+            java.lang.Object inner = de.robv.android.xposed.XposedHelpers
+                    .getObjectField(built, "a");
+            if (inner != null && inner.getClass().getName().endsWith("RecentContactInfo")) {
+                return inner;
             }
-            de.robv.android.xposed.XposedHelpers.setObjectField(objNewInstance, "peerUid", str);
-            de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "peerUin", jDigitsOf);
-            de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "contactId", jAbs);
-            de.robv.android.xposed.XposedHelpers.setObjectField(objNewInstance, "peerName", str3);
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 用宿主模板克隆出一个可直接放进会话列表的 RecentContactChatItem。
+     *
+     * ============ 历史问题（本次重写的原因） ============
+     *
+     * 原实现有 4 条构造路径，彼此完整度差异巨大，且存在致命缺陷：
+     *
+     *   路径1 Unsafe 常规：设了 a/b/d/f/g/h/i + 若干集合，较完整
+     *   路径2 反射构造器：按「k==3?str : k==6?timeTxt : ""」猜参数，
+     *                      宿主版本一变就错位；末参传 null 还会破坏 Kotlin 非空校验
+     *   路径3 克隆原型  ：proto 被硬编码为 null，**永远跳过**（死代码）
+     *   路径4 Unsafe 回退：只设 a/b/d/e，宿主读 f/h/i 时必 NPE
+     *
+     * 并且**所有路径都从不设置 v（viewType）字段**。
+     * 宿主侧的真实调用链是：
+     *
+     *   ChatsListAdapter.getItemViewType(pos)
+     *     → RecentBuilderFactoryProvider.a(style).b(item)
+     *     → WatchRecentBuilderFactory.b(item):
+     *           if (item instanceof ViewBindingAdapterItem)
+     *               return item.d();          // d() 读的就是字段 v
+     *           else
+     *               return RecentBuilderConstantKt.b[0];
+     *
+     * 而 style 只注册了 "0"(WatchRecentBuilderFactory) 与 "-1"(BlankBuilderFactory)，
+     * 未知样式会落到 BlankBuilderFactory.b() 抛 NotImplementedError 直接闪退
+     * （实测已发生 3 次，堆栈为 BlankBuilderFactory.b / ChatsListAdapter.getItemViewType）。
+     *
+     * ============ 本实现 ============
+     *
+     * 只保留**一条**构造路径（Unsafe.allocateInstance + 逐字段填充），
+     * 因为它是唯一能绕过 Kotlin 非空构造器校验、又能保证字段完整的方式：
+     *
+     *   1. 用 Unsafe 分配实例（不执行构造器）
+     *   2. 把宿主模板 RecentContactInfo 的字段拷进新对象
+     *   3. 覆盖 peerUid / peerUin / contactId / peerName / chatType / 时间 / 未读
+     *   4. 构造全部非空子对象：RecentContactInfo、TitleInfo、SummaryInfo、
+     *      UnreadInfo、AvatarInfo、VasInfo
+     *   5. 初始化所有集合/容器字段（n/o/u/y/z/A/B）避免 hashCode/equals NPE
+     *   6. **设置 v（viewType）**，并保证其等于宿主当前 style 期望的值
+     *   7. 自检：所有关键字段非 null 才返回，否则打日志 + 返回 null
+     *      —— 宁可列表里没有这张卡，也不能让宿主闪退
+     *
+     * 返回 null 时调用方（buildMailCardItem / 临时会话注入）必须跳过本次注入。
+     */
+    private static java.lang.Object buildTempChatInfo(java.lang.Object obj, java.lang.String str, long j, int i, java.lang.String str2, long j2) {
+        final String TAG = "临时会话";
+        try {
+            Class<?> infoCls = cls("com.tencent.qqnt.kernel.nativeinterface.RecentContactInfo");
+            Class<?> itemCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem");
+            Class<?> titleCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$TitleInfo");
+            Class<?> sumCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$SummaryInfo");
+            Class<?> unreadCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$UnreadInfo");
+            Class<?> avatarCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$AvatarInfo");
+            Class<?> vasCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$VasInfo");
+            if (infoCls == null || itemCls == null || titleCls == null || sumCls == null) {
+                com.tencent.qqlitepro.util.Log.w(TAG + ": 宿主类缺失，无法构造（info=" + infoCls
+                        + " item=" + itemCls + "）");
+                return null;
+            }
+
+            /* ---------- 1. 构造 RecentContactInfo ---------- */
+            Object info = infoCls.newInstance();
+            copyFields(obj, info);          // 继承模板字段
+
+            long uin = j != 0 ? j : digitsOf(str);
+            long contactId = uin != 0
+                    ? uin
+                    : ((long) java.lang.Math.abs(str.hashCode() & Integer.MAX_VALUE)) + 900000000000000000L;
+            String showName = (str2 == null || str2.isEmpty()) ? str : str2;
             /*
-             * 修复"多个临时会话卡片连在一起、位置错乱"的关键：
-             * 旧实现无条件把 chatType/sessionType 设为 1（好友类型）。
-             * 宿主按 chatType 分组渲染，所有临时会话被强行归进同一组，
-             * 就会在列表里紧挨着排成一串。
-             * 这里保留模板/原始条目给出的真实类型；只有当它非法时才兜底为 1。
+             * 「（临时会话）」后缀：
+             *   - 真实临时会话需要它，便于用户区分来源；
+             *   - 邮箱卡片是模块自己的功能入口，不该带这个后缀，
+             *     否则显示成「QQ邮箱（临时会话）」很怪。
+             * 由调用方通过 isModuleCardName() 决定。
              */
-            int keepChatType = intOf(fieldValue(obj, "chatType"));
-            if (keepChatType <= 0) {
-                keepChatType = i > 0 ? i : 1;   // 调用方传进来的原始 chatType 优先
+            if (!showName.contains(TEMP_CHAT_TAG) && !isModuleCardName(showName)) {
+                showName = showName + TEMP_CHAT_TAG;
             }
-            if (keepChatType <= 0) {
-                keepChatType = 1;
-            }
-            de.robv.android.xposed.XposedHelpers.setIntField(objNewInstance, "chatType", keepChatType);
-            int keepSessionType = intOf(fieldValue(obj, "sessionType"));
-            if (keepSessionType <= 0) {
-                keepSessionType = keepChatType;
-            }
-            de.robv.android.xposed.XposedHelpers.setIntField(objNewInstance, "sessionType", keepSessionType);
-            de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "msgTime", j2 / 1000);
-            de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "msgId", j2);
+
+            setFieldQuiet(info, "peerUid", str);
+            setLongQuiet(info, "peerUin", uin);
+            setLongQuiet(info, "contactId", contactId);
+            setFieldQuiet(info, "peerName", showName);
+
             /*
-             * 修复"临时会话右侧没有消息数气泡"：
-             * 旧实现把 unreadCnt / unreadFlag 硬编码为 0，气泡自然不会出现。
-             * 这里按 peerUid 取该会话自己的未读数写入。
+             * chatType：优先沿用模板的，其次用调用方传入的，最后兜底 1（好友）。
+             * 宿主按 chatType 分组渲染，强行统一成 1 会让多个临时会话挤成一串。
              */
+            int chatType = intOf(fieldValue(obj, "chatType"));
+            if (chatType <= 0) chatType = i;
+            if (chatType <= 0) chatType = 1;
+            setIntQuiet(info, "chatType", chatType);
+
+            int sessionType = intOf(fieldValue(obj, "sessionType"));
+            if (sessionType <= 0) sessionType = chatType;
+            setIntQuiet(info, "sessionType", sessionType);
+
+            /* msgTime 宿主按秒存，msgId 用毫秒保证唯一 */
+            setLongQuiet(info, "msgTime", j2 / 1000);
+            setLongQuiet(info, "msgId", j2);
+
             /*
-             * 未读字段（深度逆向后重写）。
-             *
-             * RecentContactInfo 里有 THREE 个未读相关字段，全部要维护：
-             *   public long unreadCnt;       ← 主数字，long
-             *   public int  unreadChatCnt;   ← 会话内条数，int
-             *   public long unreadFlag;      ← 是否有未读（1/0）
-             *
-             * 原实现的两个致命错误：
-             *  1) 对 unreadCnt（long）用 setIntField → 抛异常被 catch 吞掉，
-             *     等于**从未真正写入未读数**。
-             *  2) unreadChatCnt 完全没设置，宿主某些渲染路径读它。
-             * 这两点是"未读数清不掉 / 要刷新才消失"的直接原因。
-             *
-             * 另：嵌套的 unreadInfo 不需要在这里改 —— 它由 wrapAsChatItem
-             * 构造 RecentContactChatItem 时用 UnreadInfo(type, count) 生成。
+             * 未读三字段必须齐全（类型不同，写错会被 catch 吞掉等于没写）：
+             *   unreadCnt     long  主数字
+             *   unreadChatCnt int   会话内条数
+             *   unreadFlag    long  是否有未读
              */
             int unread = tempChatUnread(str);
-            try {
-                de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "unreadCnt", (long) unread);
-            } catch (java.lang.Throwable ignored) {
-            }
-            try {
-                de.robv.android.xposed.XposedHelpers.setIntField(objNewInstance, "unreadChatCnt", unread);
-            } catch (java.lang.Throwable ignored) {
-            }
-            try {
-                de.robv.android.xposed.XposedHelpers.setLongField(objNewInstance, "unreadFlag", unread > 0 ? 1L : 0L);
-            } catch (java.lang.Throwable ignored) {
-            }
-            /* ===== 关键：按宿主 WatchRecentItemBuilder 的读取路径写入展示字段 =====
-             * e(): 标题  = item.h.a  (SummaryInfo.a)
-             * s(): 摘要  = item.f.a  (TitleInfo.a)
-             * r(): 时间  = item.g
-             * 否则宿主会显示布局默认值（title / content）。
-             */
-            try {
-                ClassLoader cl2 = objNewInstance.getClass().getClassLoader();
-                Class<?> itemCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem");
-                Class<?> sumCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$SummaryInfo");
-                Class<?> titleCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$TitleInfo");
-                Class<?> unreadCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$UnreadInfo");
-                Class<?> vasCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$VasInfo");
-                Class<?> avatarCls = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$AvatarInfo");
-                if (itemCls != null && sumCls != null && titleCls != null) {
-                    String showNameTxt = str3;             /* 含（临时会话）标识 */
-                    String previewTxt = previewOf(sTempChatKnown.get(str));
-                    String timeTxt = formatChatTime(j2);
+            setLongQuiet(info, "unreadCnt", (long) unread);
+            setIntQuiet(info, "unreadChatCnt", unread);
+            setLongQuiet(info, "unreadFlag", unread > 0 ? 1L : 0L);
 
-                    /* 优先：克隆宿主真实 ChatItem 原型（避免 Kotlin 非空参数校验）
-                     * 注：卡片渲染已移除，原型缓存不再维护，恒为 null，
-                     *     走到下面的常规构造路径即可。 */
-                    Object proto = null;
-                    Object sumObj = sumCls.newInstance();
-                    de.robv.android.xposed.XposedHelpers.setObjectField(sumObj, "a", previewTxt);
+            /* ---------- 2. 构造各子对象 ---------- */
+            String previewTxt = previewOf(sTempChatKnown.get(str));
+            String timeTxt = formatChatTime(j2);
 
-                    Object titleObj = titleCls.newInstance();
-                    de.robv.android.xposed.XposedHelpers.setObjectField(titleObj, "a", showNameTxt);
+            Object titleObj = titleCls.newInstance();
+            setFieldQuiet(titleObj, "a", showName);
 
-                    Object unreadObj = unreadCls != null ? unreadCls.newInstance() : null;
-                    if (unreadObj != null) {
-                        de.robv.android.xposed.XposedHelpers.setIntField(unreadObj, "a", unread);
-                        de.robv.android.xposed.XposedHelpers.setLongField(unreadObj, "b", unread > 0 ? 1L : 0L);
-                    }
-                    Object vasObj = vasCls != null ? vasCls.newInstance() : null;
-                    Object avObj = null;
-                    if (avatarCls != null) {
-                        try {
-                            avObj = avatarCls.getConstructor(Integer.TYPE, String.class,
-                                            Integer.class, Integer.class)
-                                    .newInstance(Integer.valueOf(1), String.valueOf(jDigitsOf), null, null);
-                        } catch (Throwable ignored) {}
-                    }
-                    /* ===== 方案A：Unsafe 分配 + 逐字段赋值（绕过 Kotlin 非空构造器校验） ===== */
-                    try {
-                        Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
-                        java.lang.reflect.Field tf = unsafeCls.getDeclaredField("theUnsafe");
-                        tf.setAccessible(true);
-                        Object unsafe = tf.get(null);
-                        Object inst = unsafeCls.getMethod("allocateInstance", Class.class).invoke(unsafe, itemCls);
-                        if (inst != null) {
-                            de.robv.android.xposed.XposedHelpers.setObjectField(inst, "a", objNewInstance);
-                            de.robv.android.xposed.XposedHelpers.setLongField(inst, "b", jDigitsOf);
-                            de.robv.android.xposed.XposedHelpers.setObjectField(inst, "d", str);
-                            de.robv.android.xposed.XposedHelpers.setObjectField(inst, "f", titleObj);
-                            de.robv.android.xposed.XposedHelpers.setObjectField(inst, "g", timeTxt);
-                            de.robv.android.xposed.XposedHelpers.setObjectField(inst, "h", sumObj);
-                            if (unreadObj != null) {
-                                de.robv.android.xposed.XposedHelpers.setObjectField(inst, "i", unreadObj);
-                            }
-                            Object avUse = avObj;
-                            if (avUse == null) {
-                                try {
-                                    avUse = avatarCls.getDeclaredConstructor().newInstance();
-                                    de.robv.android.xposed.XposedHelpers.setObjectField(avUse, "b", String.valueOf(jDigitsOf));
-                                } catch (Throwable ignored) {}
-                            }
-                            if (avUse != null) {
-                                de.robv.android.xposed.XposedHelpers.setObjectField(inst, "e", avUse);
-                            }
-                            try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "n", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                            try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "o", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                            try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "u", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                            try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "A", new java.util.HashSet()); } catch (Throwable ignored) {}
-                            try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "B", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                            try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "y", new java.util.HashMap()); } catch (Throwable ignored) {}
-                            try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "z", new android.os.Bundle()); } catch (Throwable ignored) {}
-                            de.robv.android.xposed.XposedHelpers.setBooleanField(inst, "k", isTempChatTop(str));
-                            com.tencent.qqlitepro.util.Log.i("临时会话: Unsafe 构建宿主 ChatItem 成功 uid=" + str);
-                            return inst;
-                        }
-                    } catch (Throwable tUnsafe) {
-                        com.tencent.qqlitepro.util.Log.w("临时会话: Unsafe 构建失败 " + chain(tUnsafe));
-                    }
+            Object sumObj = sumCls.newInstance();
+            setFieldQuiet(sumObj, "a", previewTxt);
 
-                    /* 若拿到原型：先从原型拷贝一份完整字段（含 avatarInfo 等非空对象），再覆盖 */
-                    Object avatarFromProto = null;
-                    Object vasFromProto = null;
-                    if (proto != null) {
-                        try { avatarFromProto = de.robv.android.xposed.XposedHelpers.getObjectField(proto, "e"); } catch (Throwable ignored) {}
-                        try { vasFromProto = de.robv.android.xposed.XposedHelpers.getObjectField(proto, "j"); } catch (Throwable ignored) {}
-                    }
-                    if (avObj == null) avObj = avatarFromProto;
-                    if (vasObj == null) vasObj = vasFromProto;
-
-                    /* 找 (RecentContactInfo, J, I, String, AvatarInfo, TitleInfo, String,
-                     *     SummaryInfo, UnreadInfo, VasInfo, Z, Z, I, ArrayList,
-                     *     ArrayList, Z, J, B, J, Z, ArrayList) 构造器 */
-                    java.lang.reflect.Constructor<?> ctor = null;
-                    StringBuilder ctorLog = new StringBuilder();
-                    for (java.lang.reflect.Constructor<?> c : itemCls.getDeclaredConstructors()) {
-                        Class<?>[] ps2 = c.getParameterTypes();
-                        ctorLog.append("\n  ctor(").append(ps2.length).append("): ");
-                        for (Class<?> pp : ps2) {
-                            ctorLog.append(pp.getSimpleName()).append(",");
-                        }
-                        /* 真实构造器：首参 RecentContactInfo，末参不是 int（int 是合成默认值版） */
-                        if (ps2.length >= 18 && ps2[0].isInstance(objNewInstance)
-                                && ps2[ps2.length - 1] != Integer.TYPE) {
-                            ctor = c;
-                            break;
-                        }
-                    }
-                    com.tencent.qqlitepro.util.Log.i("临时会话: item 构造器探测" + ctorLog);
-                    if (ctor != null) {
-                        ctor.setAccessible(true);
-                        Object[] argv = new Object[ctor.getParameterTypes().length];
-                        argv[0] = objNewInstance;
-                        for (int k = 1; k < argv.length; k++) {
-                            Class<?> pt2 = ctor.getParameterTypes()[k];
-                            if (k == 1) argv[k] = Long.valueOf(jDigitsOf);
-                            else if (pt2 == Integer.TYPE) argv[k] = Integer.valueOf(0);
-                            else if (pt2 == Long.TYPE) argv[k] = Long.valueOf(0L);
-                            else if (pt2 == Boolean.TYPE) argv[k] = Boolean.FALSE;
-                            else if (pt2 == Byte.TYPE) argv[k] = Byte.valueOf((byte) 0);
-                            else if (pt2 == String.class) argv[k] = (k == 3 ? str : (k == 6 ? timeTxt : ""));
-                            else if (pt2.isInstance(sumObj)) argv[k] = sumObj;
-                            else if (pt2.isInstance(titleObj)) argv[k] = titleObj;
-                            else if (pt2.isInstance(unreadObj)) argv[k] = unreadObj;
-                            else if (pt2.isInstance(vasObj)) argv[k] = vasObj;
-                            else if (avObj != null && pt2.isInstance(avObj)) argv[k] = avObj;
-                            else if (pt2 == java.util.ArrayList.class) argv[k] = new java.util.ArrayList();
-                            else argv[k] = null;
-                        }
-                        Object wrapped = ctor.newInstance(argv);
-                        com.tencent.qqlitepro.util.Log.i("临时会话: 已构建宿主 RecentContactChatItem uid=" + str);
-                        return wrapped;
-                    }
+            Object unreadObj = null;
+            if (unreadCls != null) {
+                try {
+                    unreadObj = unreadCls.newInstance();
+                    setIntQuiet(unreadObj, "a", unread);
+                    setLongQuiet(unreadObj, "b", unread > 0 ? 1L : 0L);
+                } catch (Throwable ignored) {
+                    unreadObj = null;
                 }
-            } catch (Throwable t2) {
-                com.tencent.qqlitepro.util.Log.w("临时会话: 构建宿主 item 失败 " + chain(t2));
+            }
+
+            Object vasObj = null;
+            if (vasCls != null) {
+                try {
+                    vasObj = vasCls.newInstance();
+                } catch (Throwable ignored) {
+                    vasObj = null;
+                }
             }
 
             /*
-             * ===== 首选：深度克隆宿主真实 ChatItem =====
-             * 宿主列表里必然有真实 item，用它做原型浅拷贝所有字段（保证 AvatarInfo/TitleInfo/
-             * SummaryInfo/UnreadInfo/VasInfo 等全部非空），再覆盖展示相关字段。
-             * 这样宿主在构造 DeleteItem/SetTopItem 等（内部会调 hashCode）时不会 NPE。
+             * AvatarInfo —— 宿主读它取头像。
+             *
+             * MCP 逆向 M2.5 确认字段结构：
+             *     public int        a;   showType
+             *     public String     b;   path
+             *     public Integer    c;   resId
+             *     public Integer    d;   rightBottomIconResId
+             *     public Drawable   e;   drawable   ← 直接塞 Drawable 即可显示
+             *
+             * 邮箱卡片的 peerUid 是模块自造字符串，走 showType=1 拉不到网络头像，
+             * 因此改为把模块内置的信封图解码成 Drawable 塞进 e 字段。
              */
-            try {
-                /* 卡片渲染已移除：原型缓存不再维护，恒为 null，跳过克隆分支 */
-                Object proto = null;
-                Class<?> itemCls0 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem");
-                if (proto != null && itemCls0 != null && itemCls0.isInstance(proto)) {
-                    Class<?> unsafeCls0 = Class.forName("sun.misc.Unsafe");
-                    java.lang.reflect.Field tf0 = unsafeCls0.getDeclaredField("theUnsafe");
-                    tf0.setAccessible(true);
-                    Object unsafe0 = tf0.get(null);
-                    Object clone = unsafeCls0.getMethod("allocateInstance", Class.class)
-                            .invoke(unsafe0, itemCls0);
-                    if (clone != null) {
-                        /* 浅拷贝原型所有字段（含 final 集合引用） */
-                        for (Class<?> cc = itemCls0; cc != null && cc != java.lang.Object.class;
-                             cc = cc.getSuperclass()) {
-                            for (java.lang.reflect.Field ff : cc.getDeclaredFields()) {
-                                if (java.lang.reflect.Modifier.isStatic(ff.getModifiers())) continue;
-                                try {
-                                    ff.setAccessible(true);
-                                    ff.set(clone, ff.get(proto));
-                                } catch (Throwable ignored) {}
-                            }
-                        }
-                        String previewTxt3 = previewOf(sTempChatKnown.get(str));
-                        String timeTxt3 = formatChatTime(j2);
-                        Class<?> sumCls3 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$SummaryInfo");
-                        Class<?> titleCls3 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$TitleInfo");
-                        Class<?> unreadCls3 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$UnreadInfo");
-                        if (sumCls3 != null) {
-                            Object s3 = sumCls3.newInstance();
-                            de.robv.android.xposed.XposedHelpers.setObjectField(s3, "a", previewTxt3);
-                            de.robv.android.xposed.XposedHelpers.setObjectField(clone, "h", s3);
-                        }
-                        if (titleCls3 != null) {
-                            Object t3 = titleCls3.newInstance();
-                            de.robv.android.xposed.XposedHelpers.setObjectField(t3, "a", str3);
-                            de.robv.android.xposed.XposedHelpers.setObjectField(clone, "f", t3);
-                        }
-                        de.robv.android.xposed.XposedHelpers.setObjectField(clone, "g", timeTxt3);
-                        de.robv.android.xposed.XposedHelpers.setObjectField(clone, "d", str3);
-                        de.robv.android.xposed.XposedHelpers.setObjectField(clone, "a", objNewInstance);
-                        de.robv.android.xposed.XposedHelpers.setLongField(clone, "b", jDigitsOf);
-                        if (unreadCls3 != null) {
+            Object avatarObj = null;
+            if (avatarCls != null) {
+                avatarObj = newAvatar(avatarCls, uin);
+                if (avatarObj != null && isModuleCardName(showName)) {
+                    try {
+                        android.graphics.drawable.Drawable icon = moduleCardIcon();
+                        if (icon != null) {
+                            /*
+                             * AvatarInfo 的渲染优先级（MCP 逆向）：
+                             *   a=showType, b=path, c=resId, d=rightBottomIconResId, e=drawable
+                             *
+                             * 只要 e(drawable) 非空，宿主应优先画它。
+                             * 但为避免宿主因 showType=1 去走网络加载并覆盖，
+                             * 这里同时把 showType 改成 0、path 清空，
+                             * 让它只能落到 drawable 分支。
+                             */
+                            de.robv.android.xposed.XposedHelpers
+                                    .setObjectField(avatarObj, "e", icon);
                             try {
-                                Object u3 = unreadCls3.newInstance();
-                                de.robv.android.xposed.XposedHelpers.setIntField(u3, "a", unread);
-                                de.robv.android.xposed.XposedHelpers.setLongField(u3, "b", unread > 0 ? 1L : 0L);
-                                de.robv.android.xposed.XposedHelpers.setObjectField(clone, "i", u3);
-                            } catch (Throwable ignored) {}
+                                de.robv.android.xposed.XposedHelpers
+                                        .setIntField(avatarObj, "a", 0);
+                                de.robv.android.xposed.XposedHelpers
+                                        .setObjectField(avatarObj, "b", "");
+                            } catch (Throwable ignored) {
+                            }
+                            com.tencent.qqlitepro.util.Log.i(
+                                    "邮箱卡片: 已设置头像 Drawable");
                         }
-                        de.robv.android.xposed.XposedHelpers.setBooleanField(clone, "k", isTempChatTop(str));
-                        com.tencent.qqlitepro.util.Log.i("临时会话: 克隆宿主 item 成功 uid=" + str
-                                + " title=" + str3 + " preview=" + previewTxt3);
-                        return clone;
+                    } catch (Throwable t) {
+                        com.tencent.qqlitepro.util.Log.w(
+                                "邮箱卡片: 设置内置图标失败 " + t);
                     }
                 }
-            } catch (Throwable tClone) {
-                com.tencent.qqlitepro.util.Log.w("临时会话: 克隆宿主 item 失败 " + chain(tClone));
             }
 
-            /* ===== 回退方案：Unsafe 分配 + 逐字段赋值（绕过 Kotlin 非空构造器校验） ===== */
-            try {
-                Class<?> itemCls2 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem");
-                Class<?> sumCls2 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$SummaryInfo");
-                Class<?> titleCls2 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$TitleInfo");
-                Class<?> unreadCls2 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$UnreadInfo");
-                Class<?> avatarCls2 = cls("com.tencent.qqnt.chats.core.adapter.itemdata.RecentContactChatItem$AvatarInfo");
-                if (itemCls2 != null && sumCls2 != null && titleCls2 != null) {
-                    String previewTxt2 = previewOf(sTempChatKnown.get(str));
-                    String timeTxt2 = formatChatTime(j2);
-                    Object sum2 = sumCls2.newInstance();
-                    de.robv.android.xposed.XposedHelpers.setObjectField(sum2, "a", previewTxt2);
-                    Object title2 = titleCls2.newInstance();
-                    de.robv.android.xposed.XposedHelpers.setObjectField(title2, "a", str3);
-                    Object unread2 = null;
-                    if (unreadCls2 != null) {
-                        unread2 = unreadCls2.newInstance();
-                        de.robv.android.xposed.XposedHelpers.setIntField(unread2, "a", unread);
-                        de.robv.android.xposed.XposedHelpers.setLongField(unread2, "b", unread > 0 ? 1L : 0L);
-                    }
-                    Object av2 = null;
-                    if (avatarCls2 != null) {
-                        /* 宿主 AvatarInfo(int showType, String path, Integer resId, Integer iconResId) */
-                        try {
-                            av2 = avatarCls2.getConstructor(Integer.TYPE, String.class,
-                                            Integer.class, Integer.class)
-                                    .newInstance(Integer.valueOf(1), String.valueOf(jDigitsOf), null, null);
-                        } catch (Throwable ignored1) {
-                            try {
-                                av2 = avatarCls2.getConstructor(Integer.TYPE, String.class,
-                                                Integer.class, Integer.class, Integer.TYPE)
-                                        .newInstance(Integer.valueOf(1), String.valueOf(jDigitsOf),
-                                                null, null, Integer.valueOf(0));
-                            } catch (Throwable ignored2) {
-                                av2 = null;
-                            }
-                        }
-                    }
-                    Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
-                    java.lang.reflect.Field tf = unsafeCls.getDeclaredField("theUnsafe");
-                    tf.setAccessible(true);
-                    Object unsafe = tf.get(null);
-                    Object inst = unsafeCls.getMethod("allocateInstance", Class.class).invoke(unsafe, itemCls2);
-                    if (inst != null) {
-                        de.robv.android.xposed.XposedHelpers.setObjectField(inst, "a", objNewInstance);
-                        de.robv.android.xposed.XposedHelpers.setLongField(inst, "b", jDigitsOf);
-                        de.robv.android.xposed.XposedHelpers.setObjectField(inst, "d", str3);
-                        de.robv.android.xposed.XposedHelpers.setObjectField(inst, "e", av2);
-                        de.robv.android.xposed.XposedHelpers.setObjectField(inst, "f", title2);
-                        de.robv.android.xposed.XposedHelpers.setObjectField(inst, "g", timeTxt2);
-                        de.robv.android.xposed.XposedHelpers.setObjectField(inst, "h", sum2);
-                        if (unread2 != null) {
-                            de.robv.android.xposed.XposedHelpers.setObjectField(inst, "i", unread2);
-                        }
-                        try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "n", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                        try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "o", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                        try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "u", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                        try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "A", new java.util.HashSet()); } catch (Throwable ignored) {}
-                        try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "B", new java.util.ArrayList()); } catch (Throwable ignored) {}
-                        try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "y", new java.util.HashMap()); } catch (Throwable ignored) {}
-                        try { de.robv.android.xposed.XposedHelpers.setObjectField(inst, "z", new android.os.Bundle()); } catch (Throwable ignored) {}
-                        de.robv.android.xposed.XposedHelpers.setBooleanField(inst, "k", isTempChatTop(str));
-                        com.tencent.qqlitepro.util.Log.i("临时会话: Unsafe 构建宿主 ChatItem 成功 uid=" + str
-                                + " title=" + str3 + " preview=" + previewTxt2 + " time=" + timeTxt2);
-                        return inst;
-                    }
-                }
-            } catch (Throwable tU) {
-                com.tencent.qqlitepro.util.Log.w("临时会话: Unsafe 构建失败 " + chain(tU));
+            /* ---------- 3. Unsafe 分配 ChatItem ---------- */
+            Object item = allocateUnsafe(itemCls);
+            if (item == null) {
+                com.tencent.qqlitepro.util.Log.w(TAG + ": Unsafe 不可用，无法构造 ChatItem");
+                return null;
             }
 
-            java.lang.String strPreviewOf = previewOf(sTempChatKnown.get(str));
-            de.robv.android.xposed.XposedHelpers.setObjectField(objNewInstance, "abstractContent", buildAbstractContent(strPreviewOf));
-            java.lang.StringBuilder sb = new java.lang.StringBuilder("临时会话: 合成会话条目 peerUid=");
-            sb.append(str);
-            sb.append(" uin=");
-            sb.append(jDigitsOf);
-            sb.append(" contactId=");
-            sb.append(jAbs);
-            sb.append(" name=");
-            sb.append(str3);
-            sb.append(" 原始chatType=");
-            sb.append(i);
-            sb.append(" 预览=");
-            if (strPreviewOf.isEmpty()) {
-                strPreviewOf = "(空)";
+            /* ---------- 4. 逐字段填充 ---------- */
+            /* a = RecentContactInfo（宿主大量逻辑从这里取数据） */
+            if (!setFieldStrict(item, "a", info, TAG)) return null;
+            setLongQuiet(item, "b", uin);
+            setFieldQuiet(item, "d", str);              /* peerUid */
+            setFieldQuiet(item, "f", titleObj);         /* TitleInfo  → e() 标题   */
+            setFieldQuiet(item, "g", timeTxt);          /* 时间文本   → r() 时间   */
+            setFieldQuiet(item, "h", sumObj);           /* SummaryInfo→ s() 摘要   */
+            if (unreadObj != null) setFieldQuiet(item, "i", unreadObj);
+            if (avatarObj != null) setFieldQuiet(item, "e", avatarObj);
+            if (vasObj != null) setFieldQuiet(item, "j", vasObj);
+            setBooleanQuiet(item, "k", isTempChatTop(str));
+
+            /*
+             * 集合/容器字段必须初始化：宿主在构造 DeleteItem/SetTopItem 时会调
+             * item.hashCode()/equals()，null 容器会直接 NPE。
+             */
+            initContainers(item, itemCls);
+
+            /*
+             * 关于 viewType（v 字段）：**不需要设置**，已用 MCP 逆向确认。
+             *
+             * 宿主 RecentContactChatItem.d() 的实现是：
+             *     public int d() { return 2; }
+             * 它是**硬编码常量**，根本不读 v 字段。
+             *
+             * 而 v 由 ChatsListAdapter.f(pos) 每次取 item 时用 builder.e() 写入，
+             * 属于宿主自己的运行时状态，外部不需要（也无法）伪造。
+             *
+             * 曾经的误区：以为要写 v 才能避开 BlankBuilderFactory 崩溃。
+             * 实际根因是「列表 style 不是 0」，与 v 无关 ——
+             * 那类页面现在由 ChatCardInjector.isSafeToInject 的 style 闸门挡掉。
+             */
+
+            /* ---------- 5. 完整性自检 ---------- */
+            String missing = null;
+            if (fieldValue(item, "a") == null) missing = "a(RecentContactInfo)";
+            else if (fieldValue(item, "f") == null) missing = "f(TitleInfo)";
+            else if (fieldValue(item, "h") == null) missing = "h(SummaryInfo)";
+            else if (fieldValue(item, "g") == null) missing = "g(时间文本)";
+            if (missing != null) {
+                com.tencent.qqlitepro.util.Log.w(TAG + ": 构造结果不完整，缺少 " + missing + "，放弃");
+                return null;
             }
-            sb.append(strPreviewOf);
-            com.tencent.qqlitepro.util.Log.i(sb.toString());
-            return objNewInstance;
-        } catch (java.lang.Throwable thRethrow6) {
-            com.tencent.qqlitepro.util.Log.w("临时会话: 合成会话条目失败 " + chain(thRethrow6));
+
+            com.tencent.qqlitepro.util.Log.i(TAG + ": 构造成功 uid=" + str
+                    + " uin=" + uin + " name=" + showName
+                    + " chatType=" + chatType + " unread=" + unread
+                    + " preview=" + (previewTxt.isEmpty() ? "(空)" : previewTxt));
+            return item;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w(TAG + ": 合成会话条目失败 " + chain(t));
             return null;
+        }
+    }
+
+    /* ==================== buildTempChatInfo 的小工具 ==================== */
+
+    /** 静默设置对象字段（字段不存在/类型不符都不抛） */
+    private static void setFieldQuiet(Object target, String name, Object value) {
+        if (target == null) return;
+        try {
+            de.robv.android.xposed.XposedHelpers.setObjectField(target, name, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 严格设置对象字段：成功返回 true */
+    private static boolean setFieldStrict(Object target, String name, Object value, String tag) {
+        if (target == null) return false;
+        try {
+            de.robv.android.xposed.XposedHelpers.setObjectField(target, name, value);
+            return true;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w(tag + ": 必填字段 " + name + " 写入失败 " + t);
+            return false;
+        }
+    }
+
+    private static void setLongQuiet(Object target, String name, long value) {
+        if (target == null) return;
+        try {
+            de.robv.android.xposed.XposedHelpers.setLongField(target, name, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setIntQuiet(Object target, String name, int value) {
+        if (target == null) return;
+        try {
+            de.robv.android.xposed.XposedHelpers.setIntField(target, name, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setBooleanQuiet(Object target, String name, boolean value) {
+        if (target == null) return;
+        try {
+            de.robv.android.xposed.XposedHelpers.setBooleanField(target, name, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Unsafe.allocateInstance：绕过构造器分配实例 */
+    private static Object allocateUnsafe(Class<?> clazz) {
+        try {
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field f = unsafeCls.getDeclaredField("theUnsafe");
+            f.setAccessible(true);
+            Object unsafe = f.get(null);
+            return unsafeCls.getMethod("allocateInstance", Class.class).invoke(unsafe, clazz);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 默认头像资源 id。
+     *
+     * 恒返回 null —— 模块的资源 ID 在宿主进程里会被解析到宿主资源表
+     * （Xposed 模块的常见坑），所以不能用 R.drawable 方式给宿主控件设图。
+     * 头像改由 ChatCardInjector 用 Bitmap 直接 setImageDrawable。
+     */
+    private static Integer defaultAvatarRes() {
+        return null;
+    }
+
+    /**
+     * 构造 AvatarInfo。
+     *
+     * ===== 关于邮箱卡片的空白头像 =====
+     *
+     * AvatarInfo 的语义是 (showType, path, resId, iconResId)：
+     *   showType=1 → 按 path 里的 QQ 号去加载网络头像
+     *   showType 其它值 → 用 resId/iconResId 指定的本地资源
+     *
+     * 邮箱卡片的 peerUid 是模块自造的字符串（不是真实 QQ 号），
+     * 走 showType=1 必然拉不到图 → 显示空白。实测就是这个现象。
+     *
+     * 这里改为：uin<=0 时说明不是真实账号，用一个内置图标资源兜底，
+     * 至少不会是一片空白。
+     */
+    /**
+     * 读取模块内置的信封图标（assets/mail_card_icon.png）并解码为 Drawable。
+     *
+     * 为什么走 assets：Xposed 模块的资源 ID 在宿主进程里会被解析到
+     * 宿主的资源表，因此不能用 R.drawable.xxx。assets 是纯文件，不受影响。
+     */
+    /** 供外部（ChatCardInjector）取邮箱卡片图标 */
+    public static android.graphics.drawable.Drawable mailCardIconPublic() {
+        return moduleCardIcon();
+    }
+
+    private static android.graphics.drawable.Drawable moduleCardIcon() {
+        try {
+            /*
+             * 用**内嵌 base64** 而不是 assets / R.drawable。
+             *
+             * 踩过的两个坑：
+             *   1) R.drawable.xxx —— 模块资源 ID 在宿主进程里会解析到宿主资源表
+             *   2) Context.getAssets() —— Ctx.get() 是宿主 Context，
+             *      createPackageContext 在 LSPosed 注入环境下也不稳定，
+             *      实测始终 FileNotFoundException: mail_card_icon.png
+             * 内嵌字节数组完全绕开资源体系，任何进程都能解码。
+             */
+            byte[] png = android.util.Base64.decode(MAIL_ICON_B64,
+                    android.util.Base64.DEFAULT);
+            android.graphics.Bitmap bm = android.graphics.BitmapFactory
+                    .decodeByteArray(png, 0, png.length);
+            if (bm == null) {
+                return null;
+            }
+            android.content.Context c = com.tencent.qqlitepro.util.Ctx.get();
+            if (c == null) {
+                return new android.graphics.drawable.BitmapDrawable(bm);
+            }
+            return new android.graphics.drawable.BitmapDrawable(c.getResources(), bm);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("邮箱卡片: 解码内置图标失败 " + t);
+            return null;
+        }
+    }
+
+
+    private static Object newAvatar(Class<?> avatarCls, long uin) {
+        String path = String.valueOf(uin);
+        if (uin <= 0) {
+            /*
+             * 非真实账号：优先用宿主自带的默认头像资源。
+             * 拿不到就退回 showType=1 + 空 path（宿主会画占位图形）。
+             */
+            Integer fallbackRes = defaultAvatarRes();
+            if (fallbackRes != null) {
+                try {
+                    return avatarCls.getConstructor(Integer.TYPE, String.class,
+                                    Integer.class, Integer.class)
+                            .newInstance(Integer.valueOf(0), "", fallbackRes, fallbackRes);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        try {
+            return avatarCls.getConstructor(Integer.TYPE, String.class,
+                            Integer.class, Integer.class)
+                    .newInstance(Integer.valueOf(1), path, null, null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            return avatarCls.getConstructor(Integer.TYPE, String.class,
+                            Integer.class, Integer.class, Integer.TYPE)
+                    .newInstance(Integer.valueOf(1), path, null, null, Integer.valueOf(0));
+        } catch (Throwable ignored) {
+        }
+        try {
+            return avatarCls.getDeclaredConstructor().newInstance();
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 初始化 item 上所有「集合 / 容器」类型字段。
+     *
+     * 用反射遍历字段，遇到 null 且类型是常见容器就补一个空实例。
+     * 比逐个硬编码字段名更能适配宿主版本变化。
+     */
+    private static void initContainers(Object item, Class<?> itemCls) {
+        for (Class<?> c = itemCls; c != null && c != java.lang.Object.class; c = c.getSuperclass()) {
+            for (java.lang.reflect.Field fld : c.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(fld.getModifiers())) continue;
+                if (fld.getType().isPrimitive()) continue;
+                try {
+                    fld.setAccessible(true);
+                    if (fld.get(item) != null) continue;   // 已有值，不覆盖
+                    Class<?> ft = fld.getType();
+                    Object empty = null;
+                    if (ft == java.util.ArrayList.class || ft == java.util.List.class) {
+                        empty = new java.util.ArrayList();
+                    } else if (ft == java.util.HashSet.class || ft == java.util.Set.class) {
+                        empty = new java.util.HashSet();
+                    } else if (ft == java.util.HashMap.class || ft == java.util.Map.class) {
+                        empty = new java.util.HashMap();
+                    } else if (ft == android.os.Bundle.class) {
+                        empty = new android.os.Bundle();
+                    }
+                    if (empty != null) fld.set(item, empty);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        /* 兜底：硬编码几个已知字段（反射可能因 final/权限失败） */
+        setFieldQuiet(item, "n", new java.util.ArrayList());
+        setFieldQuiet(item, "o", new java.util.ArrayList());
+        setFieldQuiet(item, "u", new java.util.ArrayList());
+        setFieldQuiet(item, "A", new java.util.HashSet());
+        setFieldQuiet(item, "B", new java.util.ArrayList());
+        setFieldQuiet(item, "y", new java.util.HashMap());
+        setFieldQuiet(item, "z", new android.os.Bundle());
+    }
+
+    /*
+     * 曾用于查询「列表样式」以写入 item.v，现已移除。
+     *
+     * 原因（MCP 逆向 M2.5 确认）：RecentContactChatItem.d() 是
+     *     public int d() { return 2; }
+     * 硬编码常量，不读 v；v 由宿主 f(pos) 自己用 builder.e() 写入。
+     * 所以既不需要、也不应该由我们伪造。
+     * 崩溃的真正根因是「列表 style 非 0」，已由
+     * ChatCardInjector.isSafeToInject 的 style 闸门处理。
+     */
+
+    /**
+     * 接收外部传入的 RecentContactInfo 作为会话模板。
+     *
+     * 供 ChatCardInjector 在收到会话列表时调用 —— 列表里真实 item 的
+     * a 字段就是 RecentContactInfo，字段最完整、最可靠。
+     *
+     * 背景：原先只有 rememberTempChatTemplate(list) 一条捕获路径，
+     * 实测从未命中（日志始终「会话模板尚未捕获」），导致邮箱卡片
+     * 与临时会话卡片永远构造失败。改为从列表 item 直接提炼。
+     */
+    /** 这些是模块自建卡片的名字，不加「（临时会话）」后缀 */
+    private static boolean isModuleCardName(String n) {
+        if (n == null) return false;
+        return n.startsWith("QQ邮箱") || n.startsWith("QQ 邮箱")
+                || n.startsWith("临时会话汇总");
+    }
+
+    public static void adoptTemplateFromListItem(java.lang.Object info) {
+        if (info == null) {
+            return;
+        }
+        try {
+            if (!info.getClass().getName().endsWith("nativeinterface.RecentContactInfo")) {
+                return;
+            }
+            boolean first = sTempChatTemplate == null;
+            sTempChatTemplate = info;
+            if (first) {
+                com.tencent.qqlitepro.util.Log.i(
+                        "临时会话: 已从列表 item 采用会话模板（chatType="
+                                + intOf(fieldValue(info, "chatType")) + "）");
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -11380,6 +11912,9 @@ public final class QqKernel {
      * @param unread  未读数
      * @return 宿主可渲染的 RecentContactChatItem；模板未就绪返回 null
      */
+    /** 「模板未捕获」日志节流时间戳 */
+    private static volatile long sMailNoTemplateLoggedAt = 0L;
+
     public static java.lang.Object buildMailCardItem(java.lang.String uid,
                                                      java.lang.String name,
                                                      java.lang.String preview,
@@ -11388,10 +11923,32 @@ public final class QqKernel {
             java.lang.Object template = sTempChatTemplate;
             if (template == null) {
                 /*
-                 * 模板还没捕获到：主列表首次渲染时宿主还没跑过会话扫描。
-                 * 返回 null 让调用方跳过（下一次 submitList 会再试）。
+                 * 模板尚未捕获时的**快速兜底**（优化重开邮箱功能的注入速度）。
+                 *
+                 * 旧实现直接 return null 等下一次 submitList —— 但模板只在
+                 * 宿主首次渲染会话列表时捕获，用户关掉邮箱功能再打开时，
+                 * 列表早已渲染完毕，不会再触发捕获，
+                 * 于是卡片要等到下次刷新（甚至重启）才出现。
+                 *
+                 * buildTempChatInfo 内部用 copyFields 从模板复制字段，
+                 * 传入一个空 RecentContactInfo 也能走到「逐字段填充」分支，
+                 * 只是少了一些宿主默认值（会被我们的显式赋值覆盖）。
+                 * 这样首次 submitList 就能直接出卡片。
                  */
-                return null;
+                try {
+                    template = cls("com.tencent.qqnt.kernel.nativeinterface"
+                            + ".RecentContactInfo").newInstance();
+                    com.tencent.qqlitepro.util.Log.i(
+                            "邮箱卡片: 模板未就绪，改用空 RecentContactInfo 兜底构造");
+                } catch (Throwable t) {
+                    long now = java.lang.System.currentTimeMillis();
+                    if (now - sMailNoTemplateLoggedAt > 60_000L) {
+                        sMailNoTemplateLoggedAt = now;
+                        com.tencent.qqlitepro.util.Log.i(
+                                "邮箱卡片: 会话模板尚未捕获且无法兜底，本次跳过");
+                    }
+                    return null;
+                }
             }
             /*
              * buildTempChatInfo 会用模板克隆出 RecentContactInfo，
@@ -11401,18 +11958,55 @@ public final class QqKernel {
             java.lang.Object item = buildTempChatInfo(template, uid, 0L, 1,
                     name, java.lang.System.currentTimeMillis());
             if (item == null) {
+                com.tencent.qqlitepro.util.Log.w(
+                        "邮箱卡片: buildTempChatInfo 返回 null（详见上一条构造失败日志）");
                 return null;
             }
-            /* 覆盖预览与未读 */
-            try {
-                java.lang.Object info = fieldValue(item, "a");
-                if (info != null) {
+            /*
+             * 覆盖预览与未读。
+             *
+             * 修正：unreadCnt 是 **long**，原实现用 setIntField 写，
+             * 类型不符会抛异常被 catch 吞掉 → 未读数从未真正写入。
+             * 这里改 setLongField，并补齐 unreadChatCnt / unreadFlag。
+             */
+            java.lang.Object info = innerContactInfo(item);
+            if (info != null) {
+                try {
                     de.robv.android.xposed.XposedHelpers.setObjectField(
                             info, "abstractContent", preview);
-                    de.robv.android.xposed.XposedHelpers.setIntField(
-                            info, "unreadCnt", unread);
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
+                setLongQuiet(info, "unreadCnt", (long) unread);
+                setIntQuiet(info, "unreadChatCnt", unread);
+                setLongQuiet(info, "unreadFlag", unread > 0 ? 1L : 0L);
+            } else {
+                com.tencent.qqlitepro.util.Log.w(
+                        "邮箱卡片: 取不到内层 RecentContactInfo，预览/未读未覆盖");
+            }
+            /*
+             * ===== 关键：把预览写进 item.h（SummaryInfo）=====
+             *
+             * 宿主渲染会话列表的摘要读的是 item.h.a（SummaryInfo 的字段 a），
+             * 而不是 RecentContactInfo.abstractContent。
+             * 只写 abstractContent 会导致卡片副标题空白 —— 实测就是这个现象。
+             * 两处都写，保证任何渲染路径都能取到。
+             */
+            try {
+                Object sumObj = de.robv.android.xposed.XposedHelpers
+                        .getObjectField(item, "h");
+                if (sumObj == null) {
+                    ClassLoader cl = item.getClass().getClassLoader();
+                    Class<?> sumCls = de.robv.android.xposed.XposedHelpers.findClass(
+                            "com.tencent.qqnt.chats.core.adapter.itemdata"
+                                    + ".RecentContactChatItem$SummaryInfo", cl);
+                    sumObj = sumCls.newInstance();
+                    de.robv.android.xposed.XposedHelpers
+                            .setObjectField(item, "h", sumObj);
+                }
+                de.robv.android.xposed.XposedHelpers
+                        .setObjectField(sumObj, "a", preview);
+            } catch (Throwable t) {
+                com.tencent.qqlitepro.util.Log.w("邮箱卡片: 写 SummaryInfo 失败 " + t);
             }
             return item;
         } catch (Throwable t) {

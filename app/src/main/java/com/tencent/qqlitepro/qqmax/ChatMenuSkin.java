@@ -5,6 +5,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -116,6 +117,11 @@ public final class ChatMenuSkin {
             for (int i = 0; i < rows.getChildCount(); i++) {
                 restyleRow(rows.getChildAt(i));
             }
+            /*
+             * 「增强模块设置」快捷入口已改到**左滑手势**
+             * （见 SwipeSettingsOverlay），不再放进长按菜单，
+             * 避免同一功能出现两个入口。
+             */
         }
         if (!loggedOnce) {
             loggedOnce = true;
@@ -199,8 +205,7 @@ public final class ChatMenuSkin {
     /** The rows' parent: the ScrollView's content when present,
      *  else the deepest vertical group holding at least two
      *  row-like children. */
-    private static ViewGroup findRowsParent(View v, int depth) {
-        ScrollView sv = findScroll(v, 0);
+    private static ViewGroup findRowsParent(View v, int depth) {        ScrollView sv = findScroll(v, 0);
         if (sv != null && sv.getChildCount() > 0
                 && sv.getChildAt(0) instanceof ViewGroup) {
             return (ViewGroup) sv.getChildAt(0);

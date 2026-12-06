@@ -176,8 +176,22 @@ public final class BubbleStorePage {
             }), rowLp(ctx));
         }
 
+        /*
+         * --- 气泡商店（在线，24834 个主题包） ---
+         *
+         * 放在「导入本地 zip」之前，因为在线浏览是主路径，
+         * 本地导入是补充手段（自备素材/离线场景）。
+         * 店铺页面复用同一套版面规格（16sp 标题 / 12sp 副标题 / 20×16dp）。
+         */
+        body.addView(actionBtn(ctx, "气泡商店（在线）", COLOR_ACCENT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                BubbleShopPage.show(ctx, reload);
+            }
+        }), rowLp(ctx));
+
         /* --- 导入按钮：调系统文件选择器选 .zip --- */
-        body.addView(actionBtn(ctx, "导入 .zip 主题包", COLOR_ACCENT, new View.OnClickListener() {
+        body.addView(actionBtn(ctx, "导入本地 .zip 主题包", COLOR_OK, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 launchZipPicker(ctx, reload);

@@ -2,16 +2,24 @@ package com.tencent.qqlitepro;
 
 /* JADX INFO: loaded from: classes.dex */
 public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
+    /** 已废弃：官方群门禁已移除，仅保留常量以兼容残留调用点（实际不会执行）。 */
     private static final long GATE_CHECK_INTERVAL_MS = 3000;
-    private static final long GATE_KERNEL_WAIT_MS = 60000;
-    private static final long HOST_READY_WAIT_MS = 60000;
-    public static final java.lang.String NOT_IN_GROUP_TIP = "您尚未加入官方群聊，请前往模块界面扫码进群后重启应用";
     private static final java.lang.String TARGET_APP = "com.tencent.qqlite";
+    /** 已废弃：官方群门禁已移除。保留常量仅为兼容旧调用点，不会再被展示。 */
+    public static final java.lang.String NOT_IN_GROUP_TIP = "";
     private static final java.util.concurrent.atomic.AtomicBoolean sBaseInstalled = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final java.util.concurrent.atomic.AtomicBoolean sSettingsInstalled = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final java.util.concurrent.atomic.AtomicBoolean sGateHooked = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final java.util.concurrent.atomic.AtomicBoolean sGateChecking = new java.util.concurrent.atomic.AtomicBoolean(false);
-    private static volatile boolean sGroupPassed = false;
+    /*
+     * 官方群门禁已整体移除（维护要求）。
+     *
+     * 初值直接为 true：原为 false，靠 install() 里赋 true 才生效。
+     * 但 install() 之前若有任何代码查询 isGroupPassed()（例如设置页
+     * 在极早期被宿主预加载），会拿到 false 并误判为"未加入"，
+     * 表现为设置项偶发不显示。既然门禁不再存在，初值就应是 true。
+     */
+    private static volatile boolean sGroupPassed = true;
     private static final java.util.concurrent.atomic.AtomicBoolean sStartupToastShown = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final java.util.concurrent.atomic.AtomicBoolean sUpdateToastShown = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static volatile long sLastGateCheckAt = 0;
@@ -20,6 +28,62 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     private static volatile boolean sFirstActivityResumed = false;
     private static volatile java.lang.ClassLoader sHostCl = null;
     private static volatile boolean sStatusReportedByHook = false;
+
+    /**
+     * 内测版首次启动提示。
+     *
+     * 需求：第一次启动宿主弹出「您正在使用内测版本，详情请以正式版为准」。
+     * 用 SharedPreferences 记「已提示过的 versionName」，
+     * 同一版本只提示一次；换新 beta 版本会再提示。
+     */
+    private static void showBetaNoticeOnce() {
+        try {
+            final android.content.Context ctx = getAppCtxForToastStatic();
+            if (ctx == null) {
+                return;
+            }
+            String ver = "";
+            try {
+                ver = ctx.getPackageManager()
+                        .getPackageInfo("com.tencent.qqlitepro", 0).versionName;
+            } catch (Throwable ignored) {
+            }
+            if (ver == null || ver.isEmpty()) {
+                ver = "2.0.0-beta1";
+            }
+            final String version = ver;
+            android.content.SharedPreferences sp = ctx.getSharedPreferences(
+                    "qqmax_beta", android.content.Context.MODE_PRIVATE);
+            String shown = sp.getString("shown_version", "");
+            if (version.equals(shown)) {
+                return;   /* 本版本已提示过 */
+            }
+            sp.edit().putString("shown_version", version).apply();
+
+            /* 延迟到宿主界面起来后再弹，否则 Toast 会依附在空窗口上 */
+            new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(new java.lang.Runnable() {
+                        @Override
+                        public void run() {
+                            com.tencent.qqlitepro.util.EventToast.notify(
+                                    "beta", "您正在使用内测版本，详情请以正式版为准");
+                            com.tencent.qqlitepro.util.Log.i(
+                                    "内测版提示已展示 version=" + version);
+                        }
+                    }, 4000L);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("内测版提示失败 " + t);
+        }
+    }
+
+    /** 静态版上下文获取（供静态方法调用） */
+    private static android.content.Context getAppCtxForToastStatic() {
+        try {
+            return com.tencent.qqlitepro.util.Ctx.get();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     private android.content.Context getAppCtxForToast() {
         try {
@@ -300,6 +364,14 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
          */
         sGroupPassed = true;
         com.tencent.qqlitepro.util.Log.i("官方群门禁已移除：直接注入全部功能");
+        /*
+         * ===== 内测版首次启动提示 =====
+         *
+         * 仅在该版本**第一次**启动宿主时提示一次，
+         * 用 SharedPreferences 记录已提示的版本名，
+         * 后续启动不再打扰（升级到新 beta 版本会再提示一次）。
+         */
+        showBetaNoticeOnce();
         /*
          * 风控绕过移到后台线程。
          *
@@ -788,16 +860,13 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
         } catch (java.lang.Throwable th1) {
             com.tencent.qqlitepro.util.Log.w("预热群列表失败: " + th1);
         }
-        if (sGateHooked.compareAndSet(false, true)) {
-            try {
-                de.robv.android.xposed.XposedHelpers.findAndHookMethod(android.app.Activity.class, "onResume", new java.lang.Object[]{new com.tencent.qqlitepro.MainHook.AnonymousClass3(loadPackageParam)});
-                com.tencent.qqlitepro.util.Log.i("已 hook 官方群门禁重校验(onResume)");
-            } catch (java.lang.Throwable th) {
-                sFirstActivityResumed = true;
-                com.tencent.qqlitepro.util.Log.e("官方群门禁 onResume hook 失败（退化为仅等 Application.onCreate）: " + th);
-            }
-        }
-        checkGroupAndInstall(loadPackageParam);
+        /*
+         * 官方群门禁已移除：
+         * 原来这里会 hook Activity.onResume 做「重校验 + 快速重试」，
+         * 现在功能已在 install() 里一次性全部装好，不再需要。
+         * checkGroupAndInstall 保留为空壳调用点由下方注释说明。
+         */
+        com.tencent.qqlitepro.util.Log.i("官方群门禁已移除：跳过 onResume 重校验 hook");
     }
 
     /* JADX INFO: renamed from: com.tencent.qqlitepro.MainHook$3, reason: invalid class name */

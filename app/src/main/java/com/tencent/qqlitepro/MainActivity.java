@@ -97,11 +97,7 @@ public class MainActivity extends android.app.Activity {
         this.mHint = textViewTv;
         linearLayout.addView(textViewTv, lp());
         refreshStatus();
-        /*
-         * 官方群门禁已整体移除（维护要求）：
-         * 原「刷新官方群门禁」按钮在 isGroupPassed() 恒为 true 时永远 GONE，
-         * 属于死组件，连同它的点击监听一起删除，避免误导与无谓布局开销。
-         */
+        /* 「刷新官方群门禁」按钮已随门禁功能一并移除 */
 
         linearLayout.addView(tv("所有功能均在 QQMax → 设置 →【增强模块设置】中配置", 16.0f, -6491966, 8388611), lp());
         android.widget.TextView textViewTv2 = tv("功能一览：\n· 防撤回：强制阻止撤回（红边角标）/ 原文还原\n· 群公告全量显示、翻译接口替换\n· 自定义后缀、定时消息\n· 关键词回复 / 自动回复（支持 AI）\n· AI 总结、URL 转语音发送\n· 任意格式文件发送（伪图片/伪语音/分片）\n· 下载管理、JS 插件扩展\n· 本地 HTTP API、QQ 动态定时点赞/评论\n\n使用步骤：\n1. 在 LSPosed / EdXp 中启用本模块；\n2. 勾选作用域：com.tencent.qqlite；\n3. 重启目标应用生效；\n5. 打开 QQMax → 设置 →【增强模块设置】\n    配置各功能；\n6. 详见【关于模块】页。", 14.0f, -2236963, 8388611);

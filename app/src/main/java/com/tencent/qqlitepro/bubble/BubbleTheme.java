@@ -543,11 +543,21 @@ public final class BubbleTheme {
 
     /* ==================== Drawable 获取（渲染入口） ==================== */
 
+    /**
+     * 清空所有气泡缓存，让下一次 getBubble/getMediaBubble 重新从磁盘加载。
+     *
+     * 修复：原实现只清了 sGuestDrawable / sSelfDrawable，
+     * **漏了媒体气泡的 sGuestPicDrawable / sSelfPicDrawable**。
+     * 后果：切换主题后文字气泡会变，但图片/视频消息的气泡仍是旧主题，
+     * 直到进程重启才刷新 —— 用户反馈「下载后启用不生效」的一部分原因。
+     */
     public static void invalidate() {
         sLoadedId = "";
         sCurrent = null;
         sGuestDrawable = null;
         sSelfDrawable = null;
+        sGuestPicDrawable = null;
+        sSelfPicDrawable = null;
     }
 
     /**
@@ -608,6 +618,154 @@ public final class BubbleTheme {
      *
      * @return null 表示主题没有提供媒体气泡，调用方应保持宿主原样
      */
+    /**
+     * 按当前主题的气泡素材算出「图片气泡」的上下左右安全边距（px）。
+     *
+     * 背景：aio_user_bg_nor.9.png 的 npTc 数据里
+     *   xDivs = [74, 75]，yDivs = [57, 58]（原图 128x112）
+     * 意思是左侧 74px、上下 57px 是**会被拉伸的装饰区**，
+     * 中间 1px 才是可拉伸内容区。
+     * 图片消息如果贴边放，就会压住圆角/尖角，看起来「气泡没包住」。
+     *
+     * 换算规则（按实际渲染宽度等比缩放）：
+     *   尖角侧 padding  ≈ 原图尖角宽 * (渲染宽/原图宽) * 0.5
+     *   圆角侧 padding  ≈ 原图圆角宽 * (渲染宽/原图宽) * 0.5
+     *   上下 padding    ≈ 原图上下安全区 * (渲染高/原图高) * 0.5
+     * 乘 0.5 是因为九宫格区包含装饰与留白，只需留出视觉上不压边的一半。
+     *
+     * @return int[]{left, top, right, bottom}；素材不可用时返回 null
+     */
+    public static int[] mediaSafePadding(Context ctx) {
+        try {
+            Info cur = sCurrent;
+            if (cur == null || cur.dir == null) {
+                return null;
+            }
+            File f = findMediaOrMainBg(cur);
+            if (f == null || !f.isFile()) {
+                return null;
+            }
+            /* 读取 .9.png 的 npTc 数据：xDivs/yDivs 与原始尺寸 */
+            int[] meta = readNinePatchMeta(f);
+            if (meta == null || meta.length < 6) {
+                return null;
+            }
+            int srcW = meta[0], srcH = meta[1];
+            int xSplit = meta[2], ySplit = meta[3];
+            if (srcW <= 0 || srcH <= 0) {
+                return null;
+            }
+            /* 表盘上图片气泡渲染宽度约 100dp，按密度换算成 px */
+            float density = ctx.getResources().getDisplayMetrics().density;
+            int renderW = (int) (100 * density);
+            int renderH = (int) (100 * density * srcH / (float) srcW);
+            float sx = renderW / (float) srcW;
+            float sy = renderH / (float) srcH;
+            /* 圆角侧取剩余部分的比例（原图宽 - 尖角宽） */
+            int cornerW = Math.max(1, srcW - xSplit);
+            int left = Math.max(1, (int) (xSplit * sx * 0.5f));
+            int right = Math.max(1, (int) (cornerW * sx * 0.5f));
+            int tb = Math.max(1, (int) (ySplit * sy * 0.5f));
+            /* 上限保护：padding 不能超过渲染尺寸的 1/3 */
+            int capX = renderW / 3;
+            int capY = renderH / 3;
+            left = Math.min(left, capX);
+            right = Math.min(right, capX);
+            tb = Math.min(tb, capY);
+            return new int[]{left, tb, right, tb};
+        } catch (Throwable t) {
+            Log.w(TAG + ": mediaSafePadding 失败 " + t);
+            return null;
+        }
+    }
+
+    /** 优先用媒体气泡图，没有则用主气泡图 */
+    private static File findMediaOrMainBg(Info info) {
+        try {
+            if (info.hasPic) {
+                File p = new File(info.dir, F_PIC);
+                if (p.isFile()) return p;
+            }
+            File bg = new File(info.dir, F_BG);
+            if (bg.isFile()) return bg;
+            File st = new File(info.dir, "static");
+            File stBg = new File(st, F_BG);
+            if (stBg.isFile()) return stBg;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 读 .9.png 的 npTc 元数据。
+     *
+     * 返回 {原图宽, 原图高, xSplit, ySplit, xSplit2, ySplit2}；
+     * 读不到返回 null。解析方式与 decodeNinePatch 保持一致。
+     */
+    private static int[] readNinePatchMeta(File f) {
+        java.io.RandomAccessFile raf = null;
+        try {
+            raf = new java.io.RandomAccessFile(f, "r");
+            int npTcOffset = findChunk(raf, "npTc");
+            if (npTcOffset < 0) return null;
+            raf.seek(npTcOffset);
+            /* npTc：4 字节 len + 4 字节 numX + numX*4 + 4 字节 numY + numY*4 + 9*颜色 */
+            int len = raf.readInt();
+            if (len < 32 || len > 4096) return null;
+            int numX = raf.readInt();
+            if (numX < 0 || numX > 32) return null;
+            int[] xs = new int[numX];
+            for (int i = 0; i < numX; i++) xs[i] = raf.readInt();
+            int numY = raf.readInt();
+            if (numY < 0 || numY > 32) return null;
+            int[] ys = new int[numY];
+            for (int i = 0; i < numY; i++) ys[i] = raf.readInt();
+            /* IHDR 里的宽高：npTc 之后通常是 IHDR，但更稳妥的是再找一次 */
+            int w = 128, h = 112;
+            int ihdr = findChunk(raf, "IHDR");
+            if (ihdr >= 0) {
+                raf.seek(ihdr);
+                raf.readInt();          /* len */
+                w = raf.readInt();
+                h = raf.readInt();
+            }
+            if (w <= 0 || h <= 0) { w = 128; h = 112; }
+            int xSplit = numX > 0 ? xs[0] : w / 2;
+            int ySplit = numY > 0 ? ys[0] : h / 2;
+            int xSplit2 = numX > 1 ? xs[1] : w;
+            int ySplit2 = numY > 1 ? ys[1] : h;
+            if (xSplit <= 0) xSplit = w / 2;
+            if (ySplit <= 0) ySplit = h / 2;
+            return new int[]{w, h, xSplit, ySplit, xSplit2, ySplit2};
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (raf != null) { try { raf.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    /** 在 PNG 里查找指定 chunk，返回其数据起始偏移 */
+    private static int findChunk(java.io.RandomAccessFile raf, String name) {
+        try {
+            long total = raf.length();
+            long pos = 8;   /* 跳过 PNG 签名 */
+            byte[] buf = new byte[4];
+            while (pos + 8 <= total) {
+                raf.seek(pos);
+                int len = raf.readInt();
+                raf.readFully(buf);
+                String ck = new String(buf, "US-ASCII");
+                if (name.equals(ck)) {
+                    return (int) (pos + 8);
+                }
+                if (len < 0 || len > total) break;
+                pos += 12L + len;   /* len + type + data + crc */
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
     public static Drawable getMediaBubble(Context ctx, int locationType) {
         Drawable fast = (locationType == 0) ? sGuestPicDrawable : sSelfPicDrawable;
         if (fast != null) {
