@@ -60,23 +60,36 @@ public final class EventToast {
                 /* 内容相同且未超窗口 → 跳过 */
                 if (last != null && now - last.longValue() < THROTTLE_MS
                         && text.equals(lastText)) {
+                    com.tencent.qqlitepro.util.Log.i(
+                            "[事件提示] 被节流跳过 cat=" + cat + " text=" + text);
                     return;
                 }
                 LAST_AT.put(cat, Long.valueOf(now));
                 LAST_TEXT.put(cat, text);
             }
+            com.tencent.qqlitepro.util.Log.i(
+                    "[事件提示] 准备弹出 cat=" + cat + " text=" + text);
             MAIN.post(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         Context ctx = com.tencent.qqlitepro.util.Ctx.get();
-                        if (ctx == null) return;
+                        if (ctx == null) {
+                            com.tencent.qqlitepro.util.Log.w(
+                                    "[事件提示] Ctx.get() 为 null，无法弹 Toast");
+                            return;
+                        }
                         Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show();
-                    } catch (Throwable ignored) {
+                        com.tencent.qqlitepro.util.Log.i(
+                                "[事件提示] Toast.show 已调用 cat=" + cat);
+                    } catch (Throwable t) {
+                        com.tencent.qqlitepro.util.Log.w(
+                                "[事件提示] Toast 失败: " + t);
                     }
                 }
             });
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("[事件提示] notify 异常: " + t);
         }
     }
 

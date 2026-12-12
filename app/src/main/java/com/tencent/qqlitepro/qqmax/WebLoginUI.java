@@ -139,32 +139,80 @@ public final class WebLoginUI {
             WebSettings ws = webView.getSettings();
             ws.setJavaScriptEnabled(true);
             ws.setDomStorageEnabled(true);
-            // Wide viewport + overview mode: the ptlogin QR page lays out
-            // for a desktop-width viewport; without these the QR code
-            // opens zoomed-in/cropped instead of centered (fix18).
-            ws.setUseWideViewPort(true);
-            ws.setLoadWithOverviewMode(true);
-            ws.setSupportZoom(false);
-            ws.setBuiltInZoomControls(false);
-            ws.setDisplayZoomControls(false);
             /*
-             * 修复「扫码获取CK 的内置浏览器界面太大」：
+             * ===== 修复「扫码获取CK 的内置浏览器界面太大」=====
              *
-             * QQ 登录页按手机竖屏设计（约 380 CSS px 宽），
-             * 而这块表盘只有 160dp 宽，1:1 渲染会把内容放大到溢出屏幕。
-             * setInitialScale 把 dp 宽度映射到约 380 CSS px，
-             * 页面就能像手机上一样完整显示。
+             * 根因：setUseWideViewPort(true) 会启用网页自己的
+             * <meta name="viewport">，此时 **setInitialScale 被忽略**
+             * （viewport 优先级更高）。QQ 登录页写的是
+             *   width=device-width, initial-scale=1
+             * 在 160dp 的表盘上按 1 CSS px = 1 dp 渲染，
+             * 于是整页被放大到只有左上角一小块可见 ——
+             * 用户看到的就是「界面太大、内容溢出」。
+             *
+             * 正确做法：关掉 wide viewport，让 WebView 用固定宽度布局，
+             * 再由 setInitialScale 统一缩放；同时用 textZoom 保证
+             * 文字不会被二次放大。overview mode 保留（首屏自适应）。
+             */
+            /*
+             * ===== 缩放策略 =====
+             *
+             * 关掉 useWideViewPort：这样 WebView 不会去读页面里的
+             * <meta viewport>（QQ 登录页写的是 width=device-width,
+             * initial-scale=1，在 160dp 表盘上会按 1:1 渲染导致溢出），
+             * 而是使用「固定布局宽度」模式，
+             * 此时 setInitialScale 才能真正控制整体缩放比例。
+             *
+             * loadWithOverviewMode 保留：首屏自动缩放到完整可见。
+             */
+            ws.setUseWideViewPort(false);
+            ws.setLoadWithOverviewMode(true);
+            ws.setSupportZoom(true);
+            ws.setBuiltInZoomControls(true);
+            ws.setDisplayZoomControls(false);
+            /* 单列排版：避免窄屏出现横向滚动条 */
+            ws.setLayoutAlgorithm(android.webkit.WebSettings.LayoutAlgorithm.SINGLE_COLUMN);
+            /*
+             * ===== 修复「扫码获取CK 的内置浏览器界面太大」（真正的根因）=====
+             *
+             * 旧公式写反了：
+             *     int scale = Math.round(380f * 100f / Math.max(1, wDp));
+             * 表盘 wDp=160 时算出 380/160*100 = 238%，
+             * 也就是把页面**放大 2.38 倍** —— 难怪整页溢出屏幕。
+             *
+             * setInitialScale 的语义是「按百分比缩放页面」，
+             * 100 = 原始大小。QQ 登录页按手机竖屏设计，
+             * 目标布局宽度约 380 CSS px，要塞进 160dp 的屏幕里，
+             * 正确的比例是：
+             *
+             *     scale(%) = wDp / 380 * 100
+             *
+             * 160dp → 160/380*100 ≈ 42%，页面整体缩小到 42%，
+             * 正好把 380px 宽的内容完整显示在 160dp 里。
+             *
+             * 配合上面关掉的 useWideViewPort：
+             * 没有 viewport 干预时，setInitialScale 直接决定
+             * 「1 CSS px 对应多少屏幕像素」，
+             * 42% 就是 1css ≈ 0.42dp，整页等比缩小，不裁切。
+             * overview mode 保留，首屏自动铺满。
              */
             try {
                 float density = ctx.getResources().getDisplayMetrics().density;
                 int wDp = (int) (ctx.getResources().getDisplayMetrics().widthPixels / density);
-                int scale = Math.round(380f * 100f / Math.max(1, wDp));
-                if (scale < 100) scale = 100;
-                if (scale > 400) scale = 400;
+                /*
+                 * 目标布局宽度：QQ 登录页在手机上是 ~380 CSS px。
+                 * 若实际屏幕更宽（如 200dp），比例会 >100%，
+                 * 此时不放大（保持 100%），避免字被拉大。
+                 */
+                int scale = Math.round(wDp * 100f / 380f);
+                if (scale < 25) scale = 25;      /* 极小屏兜底 */
+                if (scale > 100) scale = 100;    /* 大屏不放大 */
                 ws.setTextZoom(100);
-                /* setInitialScale 属于 WebView，不在 WebSettings 上 */
                 webView.setInitialScale(scale);
-            } catch (Throwable ignored) {
+                Kernel.log("[扫码CK] WebView 缩放=" + scale + "% (屏宽 "
+                        + wDp + "dp, 目标 380css)");
+            } catch (Throwable t) {
+                Kernel.log("[扫码CK] 缩放设置失败: " + t);
             }
             // Default user agent on purpose: it is already a mobile UA,
             // which is what the QQ web login expects.

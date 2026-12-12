@@ -2224,6 +2224,83 @@ public final class UiPatcher {
     }
 
 
+
+    /**
+     * 判断这条消息是不是「伪图片」。
+     *
+     * 伪图 = 用 FakeImage 把任意文件伪装成图片发送，
+     * 宿主的缩略图是解码失败的占位图，再套气泡只会更难看。
+     *
+     * 判定顺序：
+     *   1) PicElement.sourcePath 存在 → 直接 parseOriginalInfo（最准）
+     *   2) PicElement.fileName / fileUuid / md5HexStr 带伪装命名特征
+     *   3) 都取不到 → 认为不是伪图（宁可套气泡也不要漏判正常图片）
+     */
+    private static boolean isFakeImageMessage(Object msgItem) {
+        if (msgItem == null) {
+            return false;
+        }
+        try {
+            Object el = de.robv.android.xposed.XposedHelpers
+                    .callMethod(msgItem, "g", new Object[0]);   // getMsgElement
+            if (el == null) {
+                return false;
+            }
+            Object pic = de.robv.android.xposed.XposedHelpers
+                    .getObjectField(el, "picElement");
+            if (pic == null) {
+                return false;
+            }
+            /* 1) sourcePath 直接解析 */
+            String src = null;
+            try {
+                Object v = de.robv.android.xposed.XposedHelpers
+                        .getObjectField(pic, "sourcePath");
+                if (v instanceof String) {
+                    src = (String) v;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (src != null && !src.isEmpty()
+                    && com.tencent.qqlitepro.http.FakeImage.parseOriginalInfo(src) != null) {
+                return true;
+            }
+            /* 2) 文件名 / fileUuid / md5 带伪装特征 */
+            String[] probes = new String[3];
+            try {
+                Object v = de.robv.android.xposed.XposedHelpers
+                        .getObjectField(pic, "fileName");
+                probes[0] = v instanceof String ? (String) v : null;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Object v = de.robv.android.xposed.XposedHelpers
+                        .getObjectField(pic, "fileUuid");
+                probes[1] = v instanceof String ? (String) v : null;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Object v = de.robv.android.xposed.XposedHelpers
+                        .getObjectField(pic, "md5HexStr");
+                probes[2] = v instanceof String ? (String) v : null;
+            } catch (Throwable ignored) {
+            }
+            for (String probe : probes) {
+                if (probe == null || probe.isEmpty()) {
+                    continue;
+                }
+                try {
+                    if (com.tencent.qqlitepro.http.FakeImage.isFakeImage(probe)) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     private static void applyBubbleLayout(android.content.Context ctx,
                                           Object widget,
                                           android.view.View wrapper,
@@ -2407,9 +2484,10 @@ public final class UiPatcher {
                      * 直接复用它比自己写字符串比较更可靠。
                      */
                     int loc = 0;
+                    Object msgItemForCheck = (param.args != null && param.args.length >= 2)
+                            ? param.args[1] : null;
                     try {
-                        Object msgItem = (param.args != null && param.args.length >= 2)
-                                ? param.args[1] : null;
+                        Object msgItem = msgItemForCheck;
                         if (msgItem != null) {
                             /* a) 宿主官方判定 */
                             boolean self = false;
@@ -2429,6 +2507,30 @@ public final class UiPatcher {
                         }
                     } catch (Throwable ignored) {
                     }
+                    /*
+                     * ===== 需求：伪图片消息不套气泡 =====
+                     *
+                     * 伪图（FakeImage）是把任意文件伪装成图片发出去的，
+                     * 它的"缩略图"其实是一张解码失败的占位图 / 文件图标。
+                     * 再给它套一层气泡，看起来就像"气泡里塞了个空白方块"，
+                     * 比不套更糟。
+                     *
+                     * 判定方式：从消息 item 里取 PicElement 的几个标识
+                     * （fileUuid / md5HexStr / fileName），
+                     * 与 FakeImage 的伪装命名规则比对；
+                     * 另外本地 sourcePath 存在时直接 parseOriginalInfo。
+                     */
+                    if (mediaMode && isFakeImageMessage(msgItemForCheck)) {
+                        /* 伪图：不加气泡，把可能残留的背景清掉 */
+                        try {
+                            if (wrapper instanceof android.view.View) {
+                                ((android.view.View) wrapper).setBackground(null);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return;
+                    }
+
                     android.graphics.drawable.Drawable d;
                     if (mediaMode) {
                         /* 媒体消息：只有在主题包提供媒体气泡时才套 */
@@ -2505,6 +2607,29 @@ public final class UiPatcher {
                                  * 改成：screenW - 44(头像) - 12(尖角) - 5(圆角) - 4(余量)
                                  * 让文字尽量占满气泡，行数自然减少。
                                  */
+                                /*
+                                 * ===== 自己消息被拉长的根因（逆向 AIOCellGroupWidget）=====
+                                 *
+                                 * onMeasure 里有一段只对自己消息（j==1）执行的窄化：
+                                 *
+                                 *     int r13 = 头像.getMeasuredWidth();
+                                 *     int avail = (r0 - getPaddingRight() - getPaddingLeft()) - r13;
+                                 *     头像前的内容.measure(MeasureSpec.makeMeasureSpec(avail, EXACTLY), ...);
+                                 *
+                                 * 注意它读的是 **widget 自己的 paddingLeft/Right**，
+                                 * 而我们的 applyBubbleLayout 用
+                                 *     g.setPadding(padTip, padV, padSide, padV)
+                                 * 把左右 padding 改成了「尖角 11dp / 圆角 5dp」这种
+                                 * 非对称值 —— 对方消息（j==0）不窄化，看不出问题；
+                                 * 自己消息（j==1）就会用这套非对称 padding 参与窄化，
+                                 * avail 被算得偏小，文字被反复折行，气泡纵向拉得老长。
+                                 *
+                                 * 修法：自己消息时把 widget 的左右 padding 还原成
+                                 * 宿主构造时的对称值（宿主的 onLayout 对 j==1 走
+                                 * r9 = width - paddingRight 的右对齐路径，左右 padding
+                                 * 只影响可用宽度，不影响对齐），
+                                 * 这样窄化运算拿到的 avail 与实际可用宽度一致。
+                                 */
                                 int screenW = ctx.getResources()
                                         .getDisplayMetrics().widthPixels;
                                 int avail = screenW
@@ -2514,6 +2639,20 @@ public final class UiPatcher {
                                         - dp2(ctx, 4);   /* 余量 */
                                 if (avail > 0) {
                                     tv.setMaxWidth(avail);
+                                }
+                                /*
+                                 * 自己消息：不再用非对称 padding 参与宿主窄化，
+                                 * 统一成左右各 8dp 的对称值（不含尖角装饰，
+                                 * 装饰交由 wrapper 的 background 九宫格承担）。
+                                 */
+                                if (loc == 1 && widget instanceof android.view.View) {
+                                    android.view.View wv = (android.view.View) widget;
+                                    int sym = dp2(ctx, 8);
+                                    if (wv.getPaddingLeft() != sym
+                                            || wv.getPaddingRight() != sym) {
+                                        wv.setPadding(sym, wv.getPaddingTop(),
+                                                sym, wv.getPaddingBottom());
+                                    }
                                 }
                             }
                         } catch (Throwable ignored) {

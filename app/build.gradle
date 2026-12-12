@@ -10,8 +10,8 @@ android {
         applicationId "com.tencent.qqlitepro"
         minSdk 21
         targetSdk 30
-        versionCode 14
-        versionName "2.0.0-beta1"
+        versionCode 15
+        versionName "2.0.0-beta2"
     }
 
     /*
