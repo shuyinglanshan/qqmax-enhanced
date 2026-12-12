@@ -1,5 +1,9 @@
 # QQMax 增强模块更新日志（1.2.5 → 2.0.0）
 
+> **后续演进见 [`CHANGELOG-2.0.0-beta3.md`](CHANGELOG-2.0.0-beta3.md)** ——
+> 涵盖 `2.0.0-beta1`（versionCode 14）→ `2.0.0-beta3`（versionCode 16）的全部改动。
+> 本篇只记录到 `2.0.0`（versionCode 14 之前）为止。
+
 本日志记录在原作者（疏影阑珊）原版 **1.2.4** 基础上，由协作者维护的移植/增强线的完整演进。该线先以 **1.2.5**（versionCode 13，版本号按维护要求冻结）迭代多轮，2026-12-04 起升为 **2.0.0**（versionCode 14）。
 
 - 当前成品：`QQMax_module_2.0.0.apk`（2,181,113 字节），MD5 `ca15d88e3e3887d62e94ecdc6db2e4b5`
