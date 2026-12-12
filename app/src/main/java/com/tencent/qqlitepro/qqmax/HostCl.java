@@ -6,7 +6,7 @@ package com.tencent.qqlitepro.qqmax;
  * classes; the Xposed module's own classes sit in the module
  * ClassLoader, whose parent chain does NOT see the host's classes, so
  * every host class must be loaded through the host ClassLoader that
- * MainHook hands to QqMax125.install / installSettings.
+ * MainHook hands to installQqmaxFunctional / installQqmaxSettings.
  */
 public final class HostCl {
     private HostCl() {}

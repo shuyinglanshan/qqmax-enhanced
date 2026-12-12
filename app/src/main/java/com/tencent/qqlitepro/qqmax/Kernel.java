@@ -29,8 +29,35 @@ public final class Kernel {
 
     public static final String TAG = "QQMaxPort";
 
+    /**
+     * 统一日志出口。
+     *
+     * ===== 这里以前有个大坑（收尾修复）=====
+     * 原实现是：
+     *     Log.i(TAG, msg);      // TAG = "QQMaxPort"
+     * 也就是**只往 logcat 打**，不写模块自己的日志文件。
+     *
+     * 而模块的日志文件（/sdcard/QQMax增强/logs/qqmax_*.log）是由
+     * com.tencent.qqlitepro.util.Log 写的（xlog 方法）。
+     *
+     * 结果：qqmax/ 目录下 48 个文件、329 处 Kernel.log 的调用
+     * （会话搜索、图片预览、群等级、表情面板、本地收藏……几乎全部新功能）
+     * 在日志文件里**一个字都看不到**，排查时误以为"功能没装"，
+     * 实际上是日志没落地。
+     *
+     * 现在改成同时写两处：
+     *   1) util.Log.i  → 落到 /sdcard/QQMax增强/logs/（带时间戳，可回看）
+     *   2) android.util.Log.i → 保留 logcat 实时输出（开发时方便）
+     */
     public static void log(String msg) {
-        try { Log.i(TAG, msg); } catch (Throwable ignored) {}
+        try {
+            com.tencent.qqlitepro.util.Log.i(msg);
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.util.Log.i(TAG, msg);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void toast(final Context ctx, final String msg) {

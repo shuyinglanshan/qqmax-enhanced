@@ -256,7 +256,15 @@ public final class GroupAssistant {
             intent.putExtra("tab_index", 0);
             intent.putExtra("entrance", 6);
             intent.putExtra("key_peerId", Refl.getString(r, "peerUid"));
-            intent.putExtra("key_peerUin", Refl.getLong(r, "peerUin", 0));
+            /*
+             * key_peerUin 必须是 String —— MainActivity.onNewIntent 用
+             * getStringExtra 读取，putLong 会被读成 null 导致提前 return。
+             */
+            intent.putExtra("key_peerUin",
+                    String.valueOf(Refl.getLong(r, "peerUin", 0)));
+            String pn = Refl.getString(r, "peerName");
+            intent.putExtra("key_chat_name",
+                    pn != null && pn.length() > 0 ? pn : Refl.getString(r, "peerUid"));
             intent.putExtra("key_chat_type", 2);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(intent);

@@ -134,9 +134,37 @@ public final class MediaPickerHook {
         }
     }
 
+    /**
+     * 挂接 onActivityResult 回传。
+     *
+     * MCP 逆向 M2.5 确认：`SettingFrame` **没有** onActivityResult 方法
+     * （该类只有 13 个方法，无此签名），所以对它的 hook 必然抛
+     * NoSuchMethodError，日志里刷了 7 次
+     *   "挂接回传失败(SettingFrame): NoSuchMethodError ... onActivityResult"
+     *
+     * 现在先检查方法是否存在，不存在就直接跳过（这类页面本身不支持
+     * 系统选择器回传，不是错误）。
+     */
     private static void hookResult(java.lang.Class<?> cls) {
         try {
-            de.robv.android.xposed.XposedHelpers.findAndHookMethod(cls, "onActivityResult", new java.lang.Object[]{java.lang.Integer.TYPE, java.lang.Integer.TYPE, android.content.Intent.class, new com.tencent.qqlitepro.hook.MediaPickerHook.AnonymousClass3()});
+            boolean exists = false;
+            for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
+                if (!"onActivityResult".equals(m.getName())) continue;
+                Class<?>[] ps = m.getParameterTypes();
+                if (ps.length == 3 && ps[0] == Integer.TYPE && ps[1] == Integer.TYPE
+                        && ps[2] == android.content.Intent.class) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                /* 该类不支持回传，静默跳过 */
+                return;
+            }
+            de.robv.android.xposed.XposedHelpers.findAndHookMethod(cls, "onActivityResult",
+                    new java.lang.Object[]{java.lang.Integer.TYPE, java.lang.Integer.TYPE,
+                            android.content.Intent.class,
+                            new com.tencent.qqlitepro.hook.MediaPickerHook.AnonymousClass3()});
         } catch (java.lang.Throwable th) {
             com.tencent.qqlitepro.util.Log.w("挂接回传失败(" + cls.getName() + "): " + th);
         }

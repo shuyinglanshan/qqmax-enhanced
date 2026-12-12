@@ -492,6 +492,15 @@ public final class ChatCardInjector {
 
     /** 分支调试计数（诊断用） */
     private static volatile int sMailDbg = 0;
+    /*
+     * 日志降噪（收尾）：
+     *   sMailDbg 原先被「构造 / 插入 / 头像」三处共用，导致计数互相干扰，
+     *   而且列表每次刷新都会走一遍 → 单日日志里同一句话刷了 265 次，
+     *   占全部 I 日志的一半以上，把真正有用的信息埋掉了。
+     *   改为按事件各用独立计数器，且只在「前几次 / 逢 50 次」打印。
+     */
+    private static volatile int sInsertDbg = 0;
+    private static volatile int sAvatarDbg = 0;
     /** 注入入口调用计数（诊断用，只在前几次打日志） */
     private static volatile int sMailInjectCalls = 0;
     /** 「ctx 为 null」日志计数 */
@@ -527,11 +536,14 @@ public final class ChatCardInjector {
 
         Object a0 = param.args[0];
         if (!(a0 instanceof java.util.List)) {
-            if (sMailDbg < 6) {
+            /*
+             * 宿主会用 submitList(null) 清空列表（正常行为），
+             * 这不是异常，无需警告 —— 之前刷了 7 次 W 日志。
+             */
+            if (a0 != null && sMailDbg < 6) {
                 sMailDbg++;
                 com.tencent.qqlitepro.util.Log.w("邮箱卡片: args[0] 不是 List，实际类型="
-                        + (a0 == null ? "null" : a0.getClass().getName())
-                        + " argCount=" + param.args.length);
+                        + a0.getClass().getName() + " argCount=" + param.args.length);
             }
             return;
         }
@@ -596,8 +608,10 @@ public final class ChatCardInjector {
             return;
         }
         sMailDbg++;
-        com.tencent.qqlitepro.util.Log.i("邮箱卡片: 构造成功，准备安全校验与插入（第 "
-                + sMailDbg + " 次）");
+        if (sMailDbg <= 3 || sMailDbg % 100 == 0) {
+            com.tencent.qqlitepro.util.Log.i("邮箱卡片: 构造成功（第 "
+                    + sMailDbg + " 次）");
+        }
         /* 置顶：插到最前面（跳过 FixHeadItem 这类非会话占位） */
         int insertAt = 0;
         for (int i = 0; i < cleaned.size(); i++) {
@@ -648,7 +662,11 @@ public final class ChatCardInjector {
             }
             return;
         }
-        com.tencent.qqlitepro.util.Log.i("邮箱卡片: 安全校验通过，插入到位置 " + insertAt);
+        sInsertDbg++;
+        if (sInsertDbg <= 3 || sInsertDbg % 200 == 0) {
+            com.tencent.qqlitepro.util.Log.i("邮箱卡片: 已插入位置 " + insertAt
+                    + "（第 " + sInsertDbg + " 次）");
+        }
 
         cleaned.add(insertAt, card);
         param.args[0] = cleaned;
@@ -749,8 +767,12 @@ public final class ChatCardInjector {
                                             .getMethod("setImageDrawable",
                                                     android.graphics.drawable.Drawable.class);
                                     m.invoke(fav, icon);
-                                    com.tencent.qqlitepro.util.Log.i(
-                                            "邮箱卡片: 已设置头像");
+                                    sAvatarDbg++;
+                                    if (sAvatarDbg <= 3 || sAvatarDbg % 200 == 0) {
+                                        com.tencent.qqlitepro.util.Log.i(
+                                                "邮箱卡片: 已设置头像（第 "
+                                                        + sAvatarDbg + " 次）");
+                                    }
                                 } catch (Throwable t) {
                                     com.tencent.qqlitepro.util.Log.w(
                                             "邮箱卡片: setImageDrawable 失败 " + t);

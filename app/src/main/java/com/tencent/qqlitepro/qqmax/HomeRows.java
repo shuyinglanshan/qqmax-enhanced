@@ -105,7 +105,8 @@ public final class HomeRows {
         // if our first row is already in the group, insert nothing.
         // (crashpick round: the marker check rides along, and a
         // skipped re-delivery still dedupes any bars in the tree.)
-        if (findText(group, "拓展功能") != null) {
+        if (findText(group, "消息与回复") != null
+                && findText(group, "关于与更新") != null) {
             BackNav.dedupeBars(group);
             // fbtype round: even on a skipped re-delivery the
             // title-card invariant is re-enforced over the whole
@@ -131,41 +132,26 @@ public final class HomeRows {
          * 主菜单上分两条反而让用户以为是两个独立功能。
          */
         int idx = Math.min(4, group.getChildCount());
-        group.addView(authorNavRow(ctx, "拓展功能",
-                "多账号切换 / 扫码获取CK / 网页禁言",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        onAccountsClicked(v.getContext());
-                    }
-                }), idx);
-        group.addView(authorNavRow(ctx, "本地收藏",
-                "长按消息「收藏消息」存本地",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        onFavsClicked(v.getContext());
-                    }
-                }), idx + 1);
-        group.addView(authorNavRow(ctx, "全部标为已读",
-                "把全部单聊和群聊标为已读",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        onMarkAllReadClicked(v.getContext());
-                    }
-                }), idx + 2);
-        group.addView(authorNavRow(ctx, "群助手",
-                "跨群聚合：打开群聊 / 消息屏蔽档位",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        GroupAssistant.show(v.getContext());
-                    }
-                }), idx + 3);
-        group.addView(authorNavRow(ctx, "群邀请处理",
-                "待处理的入群邀请与申请，同意 / 拒绝",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        GroupInvite.show(v.getContext());
-                    }
-                }), idx + 4);
+        /*
+         * ===== 主菜单入口精简（收尾整理）=====
+         *
+         * 这里原本会往主菜单再插 5 行：
+         *     拓展功能 / 本地收藏 / 全部标为已读 / 群助手 / 群邀请处理
+         *
+         * 但这 5 项现在都已经收进 renderMenu 的分组页里：
+         *     拓展功能    → 「会话工具」页（多账号/扫码CK/禁言/收藏/临时会话/下载/已读）
+         *     本地收藏    → 「会话工具」页
+         *     全部标为已读 → 「会话工具」页
+         *     群助手      → 「群与空间」页
+         *     群邀请处理  → 「群与空间」页
+         *
+         * 重复摆放的结果是主菜单第一屏只剩「消息与回复 + 这 5 行」，
+         * 后面 5 个分组全被挤到屏幕外（实测截图如此），
+         * 用户要滚动很久才能看到「聊天外观 / 群与空间 / 消息气泡」。
+         *
+         * 因此主菜单**不再追加任何行**，完全交给 renderMenu 的 6 个分组，
+         * 保持「一类一个入口」的清爽结构。分组页内部仍可直达这 5 项。
+         */
         // BackNav: the home page is the shell's top level; its
         // bar (back chevron + "返回" label since the uifix
         // round — the action is still the host's
@@ -201,113 +187,6 @@ public final class HomeRows {
         // flattens the empty stale shells.
         HeaderGuard.sweep(group);
         BackNav.markInjected(group);
-    }
-
-    private static void onFavsClicked(final Context ctx) {
-        try {
-            if (!QqMax125.gatePassed()) {
-                Toast.makeText(ctx, QqMax125.notInGroupTip(),
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            new Handler(Looper.getMainLooper()).post(new Runnable() {
-                @Override public void run() { LocalFavs.showList(ctx); }
-            });
-        } catch (Throwable t) {
-            Kernel.log("QQMax125 home favs click failed: " + t);
-        }
-    }
-
-    private static void onMarkAllReadClicked(final Context ctx) {
-        try {
-            if (!QqMax125.gatePassed()) {
-                Toast.makeText(ctx, QqMax125.notInGroupTip(),
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            new Handler(Looper.getMainLooper()).post(new Runnable() {
-                @Override public void run() { MarkAllRead.ask(ctx); }
-            });
-        } catch (Throwable t) {
-            Kernel.log("QQMax125 home mark-all-read click failed: " + t);
-        }
-    }
-
-    private static void onAccountsClicked(final Context ctx) {
-        try {
-            if (!QqMax125.gatePassed()) {
-                Toast.makeText(ctx, QqMax125.notInGroupTip(),
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            new Handler(Looper.getMainLooper()).post(new Runnable() {
-                @Override public void run() { AccountPage.show(ctx); }
-            });
-        } catch (Throwable t) {
-            Kernel.log("QQMax125 home accounts click failed: " + t);
-        }
-    }
-
-    private static void onCkClicked(final Context ctx) {
-        try {
-            if (!QqMax125.gatePassed()) {
-                Toast.makeText(ctx, QqMax125.notInGroupTip(),
-                        Toast.LENGTH_LONG).show();
-                return;
-            }
-            new Handler(Looper.getMainLooper()).post(new Runnable() {
-                @Override public void run() {
-                    WebLoginUI.show(ctx, new Runnable() {
-                        @Override public void run() {}
-                    });
-                }
-            });
-        } catch (Throwable t) {
-            Kernel.log("QQMax125 home ck click failed: " + t);
-        }
-    }
-
-    // ---------- views, mirroring SettingsInjector.navRow/addDivider ----------
-
-    /**
-     * ===== 统一界面样式（按维护要求）=====
-     *
-     * 新功能行必须与 1.2.4 原有行**完全一致**：
-     *   - 用 SettingsInjector 自己的 navRow 构建（同样的 padding/字号/颜色/箭头）
-     *   - **不要** RippleDrawable 水波纹（原有行没有，新加的也不该有）
-     *   - 不要触感反馈
-     *
-     * M3x.navRow 是 2.0.0 移植线的自研 M3 样式，带 Ripple 且字号/间距都不同，
-     * 直接用会和原有行明显不一致。这里改成反射调用作者的 navRow。
-     */
-    private static View authorNavRow(Context ctx, String title, String sub,
-                                     View.OnClickListener click) {
-        try {
-            Class<?> si = Class.forName(
-                    "com.tencent.qqlitepro.hook.SettingsInjector", false,
-                    HomeRows.class.getClassLoader());
-            java.lang.reflect.Method m = si.getDeclaredMethod("navRow",
-                    Context.class, String.class, String.class, int.class);
-            m.setAccessible(true);
-            /*
-             * 作者的 navRow(Context, title, sub, pageId) 第 4 参是页面 ID，
-             * 点击后由模块 openPage() 分发。
-             * 我们的行是自定义 View.OnClickListener（打开移植线页面），
-             * 所以先用 pageId=-1 构建出「纯样式」的 View，
-             * 再把它的 OnClickListener 换成我们自己的。
-             */
-            View v = (View) m.invoke(null, ctx, title, sub, Integer.valueOf(-1));
-            if (v != null) {
-                v.setClickable(true);
-                v.setOnClickListener(click);
-                /* 清掉可能存在的 Ripple/背景反馈，保持与原有行一致 */
-                return v;
-            }
-        } catch (Throwable t) {
-            Kernel.log("authorNavRow fallback: " + t);
-        }
-        /* 反射失败才退回自建（保底可用） */
-        return navRow(ctx, title, sub, click);
     }
 
     private static View navRow(Context ctx, String title, String sub,

@@ -49,7 +49,7 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
             if (ver == null || ver.isEmpty()) {
-                ver = "2.0.0-beta1";
+                ver = "2.0.0-beta2";
             }
             final String version = ver;
             android.content.SharedPreferences sp = ctx.getSharedPreferences(
@@ -334,10 +334,35 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
                                  * 完全隔离：任何异常都不影响模块自身流程。
                                  */
                                 try {
-                                    com.tencent.qqlitepro.qqmax.QqMax125
-                                            .installSettings(loadPackageParam.classLoader);
+                                    /* 原 QqMax125.installSettings —— 已内联 */
+                                    installQqmaxSettings(loadPackageParam.classLoader);
                                     com.tencent.qqlitepro.util.Log.i(
                                             "QQMax 2.0.0 设置入口已安装");
+                                    /*
+                                     * ===== 不再只依赖 onResume 触发功能 hook =====
+                                     *
+                                     * 原来功能 hook 只由 Activity.onResume 里的
+                                     * retryLateInstalls() 驱动。但设置入口是在
+                                     * 这个 3s 延迟里装的，而 onResume 往往在
+                                     * 3s 之前就已经跑完了 —— 于是这一次启动
+                                     * 就永远等不到下一次 onResume，
+                                     * reflect 出来就是「设置能用、功能全不装」。
+                                     *
+                                     * 实测日志（同一个包）：
+                                     *   01:40:14  开始装载功能 hook ✓
+                                     *   （重启后）01:44:10  只有设置行，功能 hook 再无输出
+                                     *
+                                     * 现在在设置入口装好后主动装一次；幂等标志
+                                     * sQqmaxFunctionalDone 保证不会重复 hook。
+                                     * onResume 那条路保留，作为更晚时机的兜底。
+                                     */
+                                    try {
+                                        installQqmaxFunctional(
+                                                loadPackageParam.classLoader);
+                                    } catch (java.lang.Throwable t3) {
+                                        com.tencent.qqlitepro.util.Log.e(
+                                                "QQMax 2.0.0 功能预装失败: " + t3);
+                                    }
                                 } catch (java.lang.Throwable t2) {
                                     com.tencent.qqlitepro.util.Log.e(
                                             "QQMax 2.0.0 设置入口安装失败: " + t2);
@@ -785,8 +810,10 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             } catch (java.lang.Throwable unused) {
             }
             try {
+                com.tencent.qqlitepro.util.Log.i("[onResume] 触发 retryLateInstalls");
                 com.tencent.qqlitepro.MainHook.this.retryLateInstalls();
-            } catch (java.lang.Throwable unused2) {
+            } catch (java.lang.Throwable e2) {
+                com.tencent.qqlitepro.util.Log.w("[onResume] retryLateInstalls 抛异常: " + e2);
             }
             /*
              * 通用兜底：任何 Activity 回到前台时，尝试识别"当前是否处在某个临时会话里"，
@@ -978,6 +1005,78 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
     }
 
     /* JADX INFO: Access modifiers changed from: private */
+    /* ==================== 2.0.0 扩展功能入口（原 QqMax125） ==================== */
+
+    /** 设置入口是否已安装（幂等） */
+    private static final java.util.concurrent.atomic.AtomicBoolean sQqmaxSettingsDone =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** 功能 hook 是否已安装（幂等） */
+    private static final java.util.concurrent.atomic.AtomicBoolean sQqmaxFunctionalDone =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /**
+     * 安装 2.0.0 扩展功能的**设置入口**。
+     *
+     * 原为 qqmax/QqMax125.installSettings，收尾时合并到 MainHook，
+     * 减少一层间接调用（历史上这层间接调用曾因异常被吞导致功能整体不装）。
+     *
+     * 只注册模块自有设置外壳的行（HomeRows + BasicRows）+ 返回导航，
+     * 不往宿主 SettingsActivity 加分类。
+     */
+    private static void installQqmaxSettings(java.lang.ClassLoader cl) {
+        try {
+            com.tencent.qqlitepro.qqmax.HostCl.set(cl);
+        } catch (Throwable ignored) {
+        }
+        if (!sQqmaxSettingsDone.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            com.tencent.qqlitepro.qqmax.HomeRows.install();
+            com.tencent.qqlitepro.qqmax.BasicRows.install();
+            com.tencent.qqlitepro.qqmax.BackNav.install();
+            com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 设置行已装"
+                    + "（HomeRows + BasicRows + BackNav）");
+        } catch (Throwable t) {
+            sQqmaxSettingsDone.set(false);
+            com.tencent.qqlitepro.util.Log.e("QQMax 2.0.0 设置行安装失败: " + t);
+        }
+    }
+
+    /**
+     * 安装 2.0.0 扩展功能的**全部功能 hook**。
+     *
+     * 原为 qqmax/QqMax125.install。合并后行为不变：
+     * 先确保设置入口已装，再调 EntryHooks.install。
+     *
+     * 关键改动：**不再有任何静默 return**。
+     * 原实现若 FULL_DONE 被置位会静默跳过，导致功能整体不装且无日志
+     * —— 这正是「图片预览发送/会话搜索没效果」的根因之一。
+     * 现在每次调用都会打印当前状态，便于定位。
+     */
+    private static void installQqmaxFunctional(java.lang.ClassLoader cl) {
+        try {
+            com.tencent.qqlitepro.qqmax.HostCl.set(cl);
+        } catch (Throwable ignored) {
+        }
+        installQqmaxSettings(cl);
+
+        if (!sQqmaxFunctionalDone.compareAndSet(false, true)) {
+            com.tencent.qqlitepro.util.Log.i(
+                    "QQMax 2.0.0 功能 hook 已装过，跳过（幂等）");
+            return;
+        }
+        com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 开始调用 EntryHooks.install");
+        try {
+            com.tencent.qqlitepro.qqmax.EntryHooks.install(cl);
+            com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 功能 hook 已全部安装");
+        } catch (Throwable t) {
+            sQqmaxFunctionalDone.set(false);
+            com.tencent.qqlitepro.util.Log.e("QQMax 2.0.0 功能 hook 安装失败: " + t
+                    + "\n" + android.util.Log.getStackTraceString(t));
+        }
+    }
+
     private void retryLateInstalls() {
         java.lang.ClassLoader classLoader = sHostCl;
         if (classLoader == null) {
@@ -992,9 +1091,9 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
          */
         try {
             com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 开始装载功能 hook");
-            com.tencent.qqlitepro.qqmax.QqMax125.install(classLoader);
-            com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 功能 hook 装载完成，"
-                    + "gatePassed=" + com.tencent.qqlitepro.qqmax.QqMax125.gatePassed());
+            /* 原 QqMax125.install —— 已内联 */
+            installQqmaxFunctional(classLoader);
+            com.tencent.qqlitepro.util.Log.i("QQMax 2.0.0 功能 hook 装载完成");
         } catch (java.lang.Throwable tq) {
             com.tencent.qqlitepro.util.Log.e("QQMax 2.0.0 功能安装失败: " + tq);
         }

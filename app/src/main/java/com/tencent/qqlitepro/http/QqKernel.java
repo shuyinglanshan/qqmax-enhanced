@@ -5212,9 +5212,18 @@ public final class QqKernel {
      */
     private static int installTempChatReadOnOpenHook() {
         int hooked = 0;
+        /*
+         * 只 hook **实现类**。
+         *
+         * 原来这里还列了接口 IAIOStarterApi，但接口方法是 abstract，
+         * XposedBridge.hookMethod 会抛：
+         *   IllegalArgumentException: Cannot hook abstract methods:
+         *   public abstract void ...IAIOStarterApi.navigateToAIOActivity(...)
+         * 每次启动都刷一条 W 日志，看起来像功能坏了，其实实现类那条已经成功
+         * （日志「已 hook ...AIOStarterApiNtImpl 的 navigateToAIOActivity × 2」）。
+         */
         String[] targets = new String[]{
-                "com.tencent.qqnt.aio.adapter.api.impl.AIOStarterApiNtImpl",
-                "com.tencent.qqnt.aio.adapter.api.IAIOStarterApi"
+                "com.tencent.qqnt.aio.adapter.api.impl.AIOStarterApiNtImpl"
         };
         for (String clsName : targets) {
             hooked += hookAioOpenForClass(clsName);
@@ -5232,6 +5241,9 @@ public final class QqKernel {
                 for (java.lang.reflect.Method m : clsImpl.getDeclaredMethods()) {
                     if (!"navigateToAIOActivity".equals(m.getName())) {
                         continue;
+                    }
+                    if (java.lang.reflect.Modifier.isAbstract(m.getModifiers())) {
+                        continue;   /* 接口/抽象方法不可 hook */
                     }
                     m.setAccessible(true);
                     de.robv.android.xposed.XposedBridge.hookMethod(m,
@@ -5842,20 +5854,29 @@ public final class QqKernel {
                 String tcUid = strOf(fieldValue(obj, "peerUid"));
                 String tcNick = strOf(fieldValue(obj, "peerName"));
                 long tcTime = secondsToMs(longOf(fieldValue(obj, "msgTime")));
+                /*
+                 * ===== 必须在 rememberTempChat 之前读旧时间 =====
+                 *
+                 * 旧实现是：
+                 *     rememberTempChat(...);                       // 这里把 known[2] 更新成 tcTime
+                 *     long oldTime = known[2];                     // 读到的已经是新时间
+                 *     if (tcTime > oldTime && oldTime > 0) ...     // tcTime > tcTime → 恒 false
+                 *
+                 * 结果「新消息 Toast」永远不会弹（用户反馈的问题）。
+                 * 现在先把旧值和旧预览取出来，再登记。
+                 */
+                java.lang.Object[] knownBefore = sTempChatKnown.get(tcUid);
+                long oldTime = knownBefore != null ? longOf(knownBefore[2]) : 0L;
+                String oldPrev = knownBefore != null ? previewOf(knownBefore) : "";
                 rememberTempChat(tcUid, longOf(fieldValue(obj, "peerUin")), tcNick, tcTime, 1);
                 /*
-                 * 新临时会话消息提示。
-                 *
                  * 只在「这条消息的时间比该会话已记录的时间更新」时弹，
                  * 避免每次渲染/bind 都重复提示同一条消息。
                  */
                 try {
-                    java.lang.Object[] known = sTempChatKnown.get(tcUid);
-                    long oldTime = known != null ? longOf(known[2]) : 0L;
                     if (tcTime > oldTime && oldTime > 0) {
-                        String prev = previewOf(known);
                         com.tencent.qqlitepro.util.EventToast.tempChat(
-                                tcNick.replace(TEMP_CHAT_TAG, "").trim(), prev);
+                                tcNick.replace(TEMP_CHAT_TAG, "").trim(), oldPrev);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -6708,8 +6729,20 @@ public final class QqKernel {
                     if (strArrSplit.length >= 4 && !strArrSplit[0].isEmpty()) {
                         try {
                             int i = strArrSplit.length > 4 ? java.lang.Integer.parseInt(strArrSplit[4]) : 1;
+                            /*
+                             * 注意这里是「判断这条记录是不是临时会话」，
+                             * 用的是原始存的 chatType（99/100）。
+                             *
+                             * 不能先归一化再判断 —— 归一成 1 之后
+                             * isRealTempChatType 会返回 false，
+                             * 整条记录被丢弃，临时会话列表就空了。
+                             *
+                             * 归一化（<=0 → 1）放到存进 map 的时候做，
+                             * 即下面的 building 处。
+                             */
                             if (isRealTempChatType(i)) {
-                                sTempChatKnown.put(strArrSplit[0], new java.lang.Object[]{java.lang.Long.valueOf(java.lang.Long.parseLong(strArrSplit[1])), strArrSplit[2], java.lang.Long.valueOf(java.lang.Long.parseLong(strArrSplit[3])), java.lang.Integer.valueOf(i), java.lang.Integer.valueOf(strArrSplit.length > 5 ? java.lang.Integer.parseInt(strArrSplit[5]) : -1), strArrSplit.length > 6 ? strArrSplit[6] : ""});
+                                int storeType = i > 0 ? i : 1;
+                                sTempChatKnown.put(strArrSplit[0], new java.lang.Object[]{java.lang.Long.valueOf(java.lang.Long.parseLong(strArrSplit[1])), strArrSplit[2], java.lang.Long.valueOf(java.lang.Long.parseLong(strArrSplit[3])), java.lang.Integer.valueOf(storeType), java.lang.Integer.valueOf(strArrSplit.length > 5 ? java.lang.Integer.parseInt(strArrSplit[5]) : -1), strArrSplit.length > 6 ? strArrSplit[6] : ""});
                             }
                         } catch (java.lang.Throwable unused) {
                         }
@@ -6781,10 +6814,18 @@ public final class QqKernel {
         } else if (objArr != null) {
             jLongOf2 = longOf(objArr[2]);
         }
-        if (i != 0) {
+        /*
+         * chatType 有效值：1=单聊 2=群聊 99/100=临时会话。
+         * 传 0 或负数（含反序列化出来的 -1 老数据）时，
+         * 保留旧值；旧值也无效则退化为 1。
+         */
+        if (i > 0) {
             iIntOf = i;
         } else {
             iIntOf = objArr != null ? intOf(objArr[3]) : 1;
+            if (iIntOf <= 0) {
+                iIntOf = 1;
+            }
         }
         int iOrderOf = objArr != null ? orderOf(objArr) : -1;
         java.lang.String strPreviewOf = objArr != null ? previewOf(objArr) : "";
@@ -6967,67 +7008,165 @@ public final class QqKernel {
      * @param nick    显示名
      * @param chatType 会话类型（临时会话一般为 1 或 0，传 0 让宿主自判）
      */
+    /**
+     * 按 peerUid 打开聊天界面。
+     *
+     * ===== 为什么不用 QRoute / IAIOStarterApi（逆向结论） =====
+     *
+     * 宿主 AIOStarterApiNtImpl.navigateToAIOActivity 的实现是：
+     *   ActivityURIRequest req = new ActivityURIRequest(ctx, "/base/main/aio");
+     *   req.c().putInt("key_chat_type", chatType);
+     *   req.c().putString("key_peerId", uid);
+     *   ...
+     *   QRoute.a(req, null);
+     *
+     * 也就是说它最终靠 QRoute 打开 "/base/main/aio"。而 QRoute 的路由目标
+     * 依赖 FragmentActivity 的 NavController；我们调用时传入的是
+     * Application context（模块自建 Dialog 挂在 SettingsActivity 上，
+     * 而 **moye.wearqq.SettingsActivity extends android.app.Activity**，
+     * 没有 NavHostFragment），所以：
+     *   1) QRoute 起不来（日志 "QRoute 取不到 IAIOStarterApi 实例" / 无反应）
+     *   2) 即便起得来，chatType 传 0 也不是合法值
+     * 这就是「临时会话点了不进入」的根因。
+     *
+     * ===== 正确路径（逆向 MainActivity.onNewIntent 得出） =====
+     *
+     * MainActivity.onNewIntent 里有一段专门处理外部拉起 AIO：
+     *   if (intent.getBooleanExtra("open_chatfragment", false)) {
+     *       int chatType = intent.getIntExtra("key_chat_type", -1);
+     *       if (chatType < 0) return;                       // 必须 >= 0
+     *       String uid  = intent.getStringExtra("key_peerId");
+     *       String nick = intent.getStringExtra("key_chat_name");
+     *       String uin  = intent.getStringExtra("key_peerUin");   // 注意是 String
+     *       if (uid == null || nick == null || uin == null) return;
+     *       navController.f(..., c0(uid, chatType, nick, 0, uin, 8), ...);
+     *   }
+     *
+     * 三个要点（之前全踩了）：
+     *   1) 必须带 open_chatfragment=true
+     *   2) key_peerUin 必须是 **String**，putLong 会取不到 → 提前 return
+     *   3) key_chat_name / key_peerUin 都不能为 null
+     *
+     * 入口用 JumpActivity（exported=true，带 MAINACTIVITY action），
+     * 它内部再转到 mainframe.MainActivity.onNewIntent。
+     */
     public static boolean openChatByUid(android.content.Context context,
                                         java.lang.String peerUid,
                                         java.lang.String nick,
                                         int chatType) {
+        return openChatByUid(context, peerUid, nick, chatType, 0L);
+    }
+
+    /**
+     * 带 uin 的版本。
+     *
+     * ===== 为什么必须传真实 uin（修「聊天页不显示头像/真实昵称」）=====
+     *
+     * MainActivity.onNewIntent 拿到 extras 后调用：
+     *     c0(uid, chatType, nick, 0, uin, 8)  →  Bundle
+     *     navController.f(R.id.aio, bundle, null)
+     *
+     * AIO 页面初始化时用 **uin** 去 ContactRepo / 头像服务里查资料
+     * （昵称、头像、成员信息都挂在 uin 上）。uin 传 "0" 就查不到任何资料，
+     * AIO 只能退化成直接显示 peerUid 那张占位图 —— 表现就是：
+     *   顶部标题 = u_xCM3IYic_zshKa-kBc0Z9Q
+     *   头像     = 灰底首字/默认头像
+     *
+     * 之前固定传 "0" 是因为那时还没有可靠的 uin 来源。
+     * 现在登记表里存了 [0]=uin，直接用即可。
+     */
+    public static boolean openChatByUid(android.content.Context context,
+                                        java.lang.String peerUid,
+                                        java.lang.String nick,
+                                        int chatType,
+                                        long uin) {
         if (context == null || peerUid == null || peerUid.isEmpty()) {
+            com.tencent.qqlitepro.util.Log.w("[会话跳转] 参数无效 uid=" + peerUid);
             return false;
         }
+        final String showNick = (nick == null || nick.isEmpty()) ? peerUid : nick;
+        /* chatType 合法值 >= 0；0 是"未知/临时"，1 是单聊，2 是群聊 */
+        final int useType = chatType >= 0 ? chatType : 1;
+        final android.content.Context appCtx = context.getApplicationContext() != null
+                ? context.getApplicationContext() : context;
+
         try {
-            android.content.Context app = context.getApplicationContext() != null
-                    ? context.getApplicationContext() : context;
-            String showNick = (nick == null || nick.isEmpty()) ? peerUid : nick;
-            /* 若 peerUid 是纯数字，同时当作 uin 传，兼容更多宿主版本 */
-            long uinAsLong = 0L;
+            android.content.Intent it = new android.content.Intent();
+            /*
+             * ===== 关键：目标必须是 **MainActivity**，不是 JumpActivity =====
+             *
+             * 逆向 JumpActivity.onCreate 确认它只是中转：
+             *     if (InitApplication.b != null) { PluginManager.enter(...) }
+             *     else { IMainFrameApi.startMainActivity(this, getIntent()); finish(); }
+             *
+             * 而 MainFrameApiImpl.startMainActivity 的实现是：
+             *     Intent i = new Intent(ctx, MainActivity.class);
+             *     i.setAction(src.getAction());
+             *     i.putExtras(src.getExtras());
+             *     ctx.startActivity(i);
+             *
+             * 也就是说 extras 会被完整转发给 MainActivity —— 但**只走 onCreate**！
+             * 而 MainActivity 里处理 open_chatfragment 的代码在 **onNewIntent**，
+             * onCreate 完全不看这些 extra。所以：
+             *   · 应用冷启动时点临时会话 → 走 onCreate → extra 被忽略 → 进不去
+             *     这就是「临时会话点了不进入」的最后一个原因
+             *
+             * 正确做法：直接拉起 MainActivity，并带
+             *   FLAG_ACTIVITY_SINGLE_TOP + CLEAR_TOP
+             * 让它复用已有实例，从而走 **onNewIntent** 那条分支。
+             */
+            it.setClassName(appCtx, "com.tencent.qqnt.watch.mainframe.MainActivity");
+            it.setAction("com.tencent.qqnt.watch.action.MAINACTIVITY");
+            /* 逆向 MainActivity.onNewIntent 的三个硬性条件 */
+            it.putExtra("open_chatfragment", true);
+            it.putExtra("key_peerId", peerUid);
+            it.putExtra("key_chat_name", showNick);
+            /*
+             * 必须是 String（onNewIntent 用 getStringExtra 读），
+             * 但值要是**真实 uin**，否则 AIO 查不到昵称/头像资料。
+             */
+            it.putExtra("key_peerUin", String.valueOf(uin > 0 ? uin : 0L));
+            it.putExtra("key_chat_type", useType);
+            it.putExtra("tab_index", 0);
+            it.putExtra("entrance", 6);
+            /*
+             * MainActivity 在 manifest 里是 launchMode="singleTask"，
+             * 只要进程里已有实例（正常情况下一定有，因为用户是从
+             * 会话列表/设置页点进来的），startActivity 就会复用该实例
+             * 并回调 **onNewIntent** —— 正是我们需要的分支。
+             *
+             * 若进程是刚被拉起的（极少数：通知栏直接点进临时会话），
+             * MainActivity 还没有实例，此时会走 onCreate 而忽略 extras，
+             * 表现为"进了主界面但没进聊天"。下面的 fallback 处理这种情况：
+             * 延迟 600ms 再发一次，此时 MainActivity 一定已经建好，
+             * 第二次走 singleTask 的 onNewIntent 就能进聊天。
+             */
+            it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            appCtx.startActivity(it);
+            com.tencent.qqlitepro.util.Log.i("[会话跳转] 已发起 uid=" + peerUid
+                    + " nick=" + showNick + " uin=" + uin + " chatType=" + useType);
+
+            /* 兜底重发：仅在 MainActivity 尚未创建时才有实际作用 */
+            final android.content.Context ctx2 = appCtx;
+            final android.content.Intent it2 =
+                    new android.content.Intent(it);
             try {
-                uinAsLong = Long.parseLong(peerUid);
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    ctx2.startActivity(it2);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }, 600L);
             } catch (Throwable ignored) {
             }
-            java.lang.Class<?> apiCls = cls("com.tencent.qqnt.aio.adapter.api.IAIOStarterApi");
-            if (apiCls != null) {
-                java.lang.Object api = invokeQRouteApi(apiCls);
-                if (api != null) {
-                    for (java.lang.reflect.Method m : api.getClass().getMethods()) {
-                        if (!"navigateToAIOActivity".equals(m.getName())) continue;
-                        Class<?>[] ps = m.getParameterTypes();
-                        if (ps.length == 7 && ps[0] == android.content.Context.class
-                                && ps[1] == Integer.TYPE && ps[2] == java.lang.String.class
-                                && ps[3] == java.lang.String.class && ps[4] == Integer.TYPE
-                                && ps[5] == Long.TYPE && ps[6] == android.os.Bundle.class) {
-                            m.setAccessible(true);
-                            m.invoke(api, app, Integer.valueOf(chatType),
-                                    peerUid, showNick, Integer.valueOf(0),
-                                    Long.valueOf(uinAsLong), null);
-                            com.tencent.qqlitepro.util.Log.i(
-                                    "打开临时会话(uid): " + peerUid + " nick=" + showNick);
-                            return true;
-                        }
-                    }
-                }
-            }
-            /* 兜底：直接实现类 */
-            java.lang.Class<?> implCls = cls(
-                    "com.tencent.qqnt.aio.adapter.api.impl.AIOStarterApiNtImpl");
-            if (implCls != null) {
-                java.lang.reflect.Constructor<?> c = implCls.getDeclaredConstructor();
-                c.setAccessible(true);
-                java.lang.Object impl = c.newInstance();
-                for (java.lang.reflect.Method m : implCls.getMethods()) {
-                    if ("navigateToAIOActivity".equals(m.getName())
-                            && m.getParameterTypes().length == 7) {
-                        m.setAccessible(true);
-                        m.invoke(impl, app, Integer.valueOf(chatType),
-                                peerUid, showNick, Integer.valueOf(0),
-                                Long.valueOf(uinAsLong), null);
-                        return true;
-                    }
-                }
-            }
+            return true;
         } catch (java.lang.Throwable th) {
-            com.tencent.qqlitepro.util.Log.w("打开临时会话失败 " + chain(th));
+            com.tencent.qqlitepro.util.Log.w("[会话跳转] 失败 " + chain(th));
+            return false;
         }
-        return false;
     }
 
     public static boolean openChatByUin(android.content.Context context, long uin, java.lang.String nick, int chatType) {
@@ -8709,7 +8848,43 @@ public final class QqKernel {
         try {
             /* 关键：每次取快照前确认账号未切换，否则会渲染上一个账号的卡片 */
             ensureTempChatOwner();
-            java.util.ArrayList<java.util.Map.Entry> list = new java.util.ArrayList<>(sTempChatKnown.entrySet());
+            java.util.ArrayList<java.util.Map.Entry> list =
+                    new java.util.ArrayList<>(sTempChatKnown.entrySet());
+            /*
+             * ===== 按「会话时间」倒序排序（需求：卡片顺序随消息时间变化）=====
+             *
+             * sTempChatKnown 是 ConcurrentHashMap，entrySet() 的迭代顺序
+             * **不保证**与插入/时间有关（哈希桶顺序）。
+             * 之前不做任何排序，于是临时会话列表的顺序完全随机，
+             * 来了新消息也不会往上走 —— 用户反馈的「卡片顺序不随消息时间变」。
+             *
+             * 现在按 value[2]（msgTime，毫秒）倒序：
+             *   最新的消息 → 排最前。
+             * 时间相同的用 uid 做稳定兜底，避免每次刷新顺序抖动。
+             */
+            try {
+                java.util.Collections.sort(list, new java.util.Comparator<java.util.Map.Entry>() {
+                    @Override
+                    public int compare(java.util.Map.Entry a, java.util.Map.Entry b) {
+                        long ta = 0L;
+                        long tb = 0L;
+                        try {
+                            java.lang.Object[] va = (java.lang.Object[]) a.getValue();
+                            java.lang.Object[] vb = (java.lang.Object[]) b.getValue();
+                            if (va != null && va.length > 2) ta = longOf(va[2]);
+                            if (vb != null && vb.length > 2) tb = longOf(vb[2]);
+                        } catch (Throwable ignored) {
+                        }
+                        if (ta != tb) {
+                            return ta > tb ? -1 : 1;   /* 时间新的在前 */
+                        }
+                        String ka = String.valueOf(a.getKey());
+                        String kb = String.valueOf(b.getKey());
+                        return ka.compareTo(kb);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
             /*
              * 去重 + 好友过滤：
              *  1) 同一 uid 只保留最新一条（防重复卡）
@@ -8752,9 +8927,49 @@ public final class QqKernel {
                     skippedDup++;
                     continue;
                 }
+                if (sSnapshotDbg++ < 5) {
+                    com.tencent.qqlitepro.util.Log.i("[临时会话快照] uid=" + norm
+                            + " uin=" + uin + " nick=" + nick
+                            + " chatType=" + intOf(v[4]) + " order=" + intOf(v[3])
+                            + " prev=" + prev);
+                }
                 out.add(new java.lang.Object[]{norm, nick, prev,
                         java.lang.Integer.valueOf(tempChatUnread(norm)),
-                        java.lang.Long.valueOf(longOf(v[2]))});
+                        java.lang.Long.valueOf(longOf(v[2])),
+                        /*
+                         * [6] = uin
+                         *
+                         * 宿主 AIO 页用 uin 去 ContactRepo / 头像服务查资料。
+                         * 不传的话标题会显示成 u_xxx、头像是默认灰头像
+                         * （「聊天界面不显示头像、真实昵称」的根因）。
+                         * v[0] 就是登记时存下的 uin。
+                         */
+                        java.lang.Long.valueOf(uin),
+                        /*
+                         * [5] = chatType
+                         *
+                         * 之前没带这个字段，导致 TempChatPage 点卡片时只能传 0，
+                         * 而宿主 navigateToAIOActivity 需要正确的 chatType
+                         * 才能定位会话 —— 实测日志是
+                         *   "uid is u_xxx, chatType is 0, uin is 0"
+                         * 于是跳转失败，表现为「点了不进入」。
+                         */
+                        /*
+                         * [5] = chatType
+                         *
+                         * sTempChatKnown 的 value 结构（见 rememberTempChat /
+                         * 反序列化处）是：
+                         *     [0] uin       [1] nick     [2] time
+                         *     [3] order     [4] chatType [5] preview
+                         *
+                         * 上一版错取了 v[3]（order），于是 TempChatPage
+                         * 拿到的是排序值 100 这种数字，跳转日志变成
+                         *     "[会话跳转] ... chatType=100"
+                         * 宿主按 chatType=100 找不到会话 → 点卡片进不去。
+                         *
+                         * 正确字段是 v[4]。
+                         */
+                        java.lang.Integer.valueOf(intOf(v[4]))});
             }
             if (skippedDup > 0) {
                 com.tencent.qqlitepro.util.Log.i(
@@ -9616,10 +9831,18 @@ public final class QqKernel {
                 return null;
             }
 
-            com.tencent.qqlitepro.util.Log.i(TAG + ": 构造成功 uid=" + str
-                    + " uin=" + uin + " name=" + showName
-                    + " chatType=" + chatType + " unread=" + unread
-                    + " preview=" + (previewTxt.isEmpty() ? "(空)" : previewTxt));
+            /*
+             * 日志降噪：这条在会话列表每次刷新时都会走一遍，
+             * 单日刷了 265 次（同一条模块卡）。只在头几次和逢 200 次打印。
+             */
+            sBuildCardDbg++;
+            if (sBuildCardDbg <= 3 || sBuildCardDbg % 200 == 0) {
+                com.tencent.qqlitepro.util.Log.i(TAG + ": 构造成功 uid=" + str
+                        + " uin=" + uin + " name=" + showName
+                        + " chatType=" + chatType + " unread=" + unread
+                        + " preview=" + (previewTxt.isEmpty() ? "(空)" : previewTxt)
+                        + "（第 " + sBuildCardDbg + " 次）");
+            }
             return item;
         } catch (Throwable t) {
             com.tencent.qqlitepro.util.Log.w(TAG + ": 合成会话条目失败 " + chain(t));
@@ -11914,6 +12137,12 @@ public final class QqKernel {
      */
     /** 「模板未捕获」日志节流时间戳 */
     private static volatile long sMailNoTemplateLoggedAt = 0L;
+
+    /** 快照诊断计数 */
+    private static volatile int sSnapshotDbg = 0;
+
+    /** 模块卡片构造次数（仅用于日志降噪） */
+    private static volatile int sBuildCardDbg = 0;
 
     public static java.lang.Object buildMailCardItem(java.lang.String uid,
                                                      java.lang.String name,

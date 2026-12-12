@@ -74,8 +74,6 @@ public final class BasicRows {
     private static final String SUB_GROUPS = "按分组显示";
     private static final String TITLE_STREAM = "视频流式播放";
     private static final String SUB_STREAM = "视频边下边播";
-    private static final String TITLE_SEARCH = "会话搜索";
-    private static final String SUB_SEARCH = "顶部搜索框";
     private static final String TITLE_MENU = "聊天长按菜单改版";
     private static final String SUB_MENU = "菜单大圆角";
 
@@ -92,7 +90,6 @@ public final class BasicRows {
                 {TITLE_CROWN, SUB_CROWN, CrownZoom.KEY},
                 {TITLE_GROUPS, SUB_GROUPS, BuddyGroups.KEY},
                 {TITLE_STREAM, SUB_STREAM, VideoStream.KEY},
-                {TITLE_SEARCH, SUB_SEARCH, ChatsSearch.KEY},
                 {TITLE_MENU, SUB_MENU, ChatMenuSkin.KEY},
         };
     }
@@ -325,20 +322,28 @@ public final class BasicRows {
             Kernel.log("[基础设置] 开关 " + label + " -> " + value
                     + " (key=" + key + ")");
             Kernel.toast(ctx, label + (value ? "：已开启" : "：已关闭"));
-            // PicPreview prerequisite hint (uifix round): the
-            // preview only intercepts the AUTHOR's system-picker
-            // flow, which itself is gated by the author's
-            // 「切换媒体选择器」 switch (basic-settings
-            // 「媒体选择器」 section). Turning our switch on
-            // while that one is off changes nothing on the pick
-            // path — say so instead of failing silently. We do
-            // NOT flip the author's switch for the user.
+            /*
+             * 图片预览的依赖：它只拦截作者的「系统媒体选择器」流程，
+             * 而那条流程由基础设置里的「切换媒体选择器」开关控制。
+             * 若该开关为关，选图会走原生选择器，预览永远不触发
+             * —— 这正是用户反馈「图片预览发送没效果」的根因。
+             *
+             * 处理：用户主动开启「图片预览」即视为需要这条链路，
+             * 这里**自动把「切换媒体选择器」也打开**（并告知），
+             * 而不是只弹一句提示让用户自己去另一个页面找开关。
+             */
             if (value && PicPreview.KEY_ENABLED.equals(key)) {
                 Boolean authorOn = PicPreview.authorPickerEnabled(ctx);
                 if (Boolean.FALSE.equals(authorOn)) {
-                    Kernel.toast(ctx, "还需开启本页「媒体选择器」节的"
-                            + "「切换媒体选择器」，否则选图走原生选择器、预览不生效");
-                    Kernel.log("[基础设置] 图片预览已开启，但作者「切换媒体选择器」未开启，预览不会触发");
+                    try {
+                        com.tencent.qqlitepro.util.Config
+                                .setSystemMediaPickerEnabled(ctx, true);
+                        Kernel.toast(ctx, "已同时开启「切换媒体选择器」（预览依赖它）");
+                        Kernel.log("[基础设置] 图片预览开启 → 自动开启「切换媒体选择器」");
+                    } catch (Throwable t) {
+                        Kernel.toast(ctx, "还需手动开启本页「切换媒体选择器」");
+                        Kernel.log("[基础设置] 自动开启媒体选择器失败: " + t);
+                    }
                 }
             }
         } catch (Throwable t) {

@@ -170,11 +170,6 @@ public final class EntryHooks {
             }
             if (ctx == null) ctx = Cfg.getAppContext();
             if (ctx == null) return;
-            if (!QqMax125.gatePassed()) {
-                // Same refusal as the module's own category click.
-                Toast.makeText(ctx, QqMax125.notInGroupTip(), Toast.LENGTH_LONG).show();
-                return;
-            }
             final Context fctx = ctx;
             new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
                 @Override public void run() { AccountPage.show(fctx); }
@@ -187,11 +182,25 @@ public final class EntryHooks {
     // ---------- 2+3. functional hooks (post-gate) ----------
 
     public static void install(ClassLoader cl) {
-        hookLoginPicker(cl);
-        hookAdminMenuPrimary(cl);
-        hookAdminMenuFallback(cl);
+        Kernel.log("[EntryHooks] install 开始");
+        try {
+            hookLoginPicker(cl);
+        } catch (Throwable t) {
+            Kernel.log("[EntryHooks] hookLoginPicker 失败: " + t);
+        }
+        try {
+            hookAdminMenuPrimary(cl);
+        } catch (Throwable t) {
+            Kernel.log("[EntryHooks] hookAdminMenuPrimary 失败: " + t);
+        }
+        try {
+            hookAdminMenuFallback(cl);
+        } catch (Throwable t) {
+            Kernel.log("[EntryHooks] hookAdminMenuFallback 失败: " + t);
+        }
         try {
             PicPreview.install();
+            Kernel.log("[EntryHooks] PicPreview 已完成");
         } catch (Throwable t) {
             Kernel.log("QQMax125 pic preview install failed: " + t);
         }
@@ -209,6 +218,11 @@ public final class EntryHooks {
             hookConversationResume(cl);
         } catch (Throwable t) {
             Kernel.log("QQMax125 conversation resume hook failed: " + t);
+        }
+        try {
+            hookConversationPause(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 conversation pause hook failed: " + t);
         }
         try {
             RepeatSend.install(cl);
@@ -263,11 +277,6 @@ public final class EntryHooks {
         } catch (Throwable t) {
             Kernel.log("QQMax125 buddy groups install failed: " + t);
         }
-        try {
-            ChatsSearch.install(cl);
-        } catch (Throwable t) {
-            Kernel.log("QQMax125 chats search install failed: " + t);
-        }
     }
 
     /**
@@ -312,6 +321,40 @@ public final class EntryHooks {
             Kernel.log("[群等级] 会话页 onResume 触发 hook 已装");
         } catch (Throwable t) {
             Kernel.log("[群等级] 会话页 hook 装载失败: " + t);
+        }
+    }
+
+    /**
+     * 从聊天页返回时，让临时会话列表重新出现。
+     *
+     * 背景：临时会话列表是挂在 SettingsActivity 上的 Dialog，
+     * 点卡片进聊天时会 dismiss；聊天页 popBackStack 之后
+     * 栈里剩下的是设置页，于是用户看到「返回跳到了个人设置」。
+     *
+     * 这里 hook WatchAIOFragment.onPause —— 它是聊天页离开的
+     * 必经点（返回键、右滑返回、被其它页覆盖都会走）。
+     * 真正要不要重开由 TempChatPage.sPendingReturn 决定，
+     * 所以从会话列表正常进聊天**不会**误触发。
+     */
+    private static void hookConversationPause(final ClassLoader cl) {
+        try {
+            Class<?> frag = Class.forName(
+                    "com.tencent.watch.aio_impl.ui.WatchAIOFragment",
+                    false, cl);
+            Method onPause = frag.getDeclaredMethod("onPause");
+            onPause.setAccessible(true);
+            XposedBridge.hookMethod(onPause, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        TempChatPage.onLeaveChatPage();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            Kernel.log("[临时会话] 聊天页 onPause 返回 hook 已装");
+        } catch (Throwable t) {
+            Kernel.log("[临时会话] 聊天页 onPause hook 失败: " + t);
         }
     }
 

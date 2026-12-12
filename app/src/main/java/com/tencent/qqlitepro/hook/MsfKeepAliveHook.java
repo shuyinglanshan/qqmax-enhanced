@@ -2,6 +2,9 @@ package com.tencent.qqlitepro.hook;
 
 /* JADX INFO: loaded from: classes.dex */
 public final class MsfKeepAliveHook {
+    /** 日志降噪：MSF 前后台切换每次推送都会打，只保留前 3 条 */
+    private static volatile int sFgDbg = 0;
+
     private static final java.lang.String CHANNEL_ID = "WearQQ";
     private static final java.lang.String CLS_MANUFACTURER_ROUTER = "com.tencent.qqnt.manufacturer.func.ManufacturerRouter";
     private static final java.lang.String CLS_MSF_ALIVE = "com.tencent.mobileqq.msf.service.i";
@@ -85,7 +88,9 @@ public final class MsfKeepAliveHook {
         try {
             if (z) {
                 de.robv.android.xposed.XposedHelpers.callMethod(context, "startForeground", new java.lang.Object[]{1, buildPushNotification(context)});
-                com.tencent.qqlitepro.util.Log.i("[保活] MSF 已临时进入前台（正在处理推送）");
+                if (sFgDbg++ < 3) {
+                    com.tencent.qqlitepro.util.Log.i("[保活] MSF 已临时进入前台（正在处理推送）");
+                }
             } else {
                 de.robv.android.xposed.XposedHelpers.callMethod(context, "stopForeground", new java.lang.Object[]{true});
                 com.tencent.qqlitepro.util.Log.i("[保活] MSF 已退出前台（推送处理完毕，恢复省电）");
@@ -211,7 +216,9 @@ public final class MsfKeepAliveHook {
         intent.putExtra(EXTRA_FG, z);
         try {
             contextHostContext.startService(intent);
-            com.tencent.qqlitepro.util.Log.i("[保活] 已下发 MSF 临时前台=" + z);
+            if (sFgDbg++ < 3) {
+                com.tencent.qqlitepro.util.Log.i("[保活] 已下发 MSF 临时前台=" + z);
+            }
         } catch (java.lang.Throwable th) {
             if (z && android.os.Build.VERSION.SDK_INT >= 26) {
                 try {

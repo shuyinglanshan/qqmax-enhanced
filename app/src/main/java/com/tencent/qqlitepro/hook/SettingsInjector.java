@@ -38,6 +38,12 @@ public final class SettingsInjector {
     private static final int PAGE_BUBBLE = 79;
     /** 临时会话总览（自建页） */
     private static final int PAGE_TEMP_CHAT = 80;
+    /** 消息处理分组页（关键词/自动回复/AI/定时/语音等） */
+    private static final int PAGE_GROUP_MSG = 81;
+    /** 群与空间分组页（群工具/动态/插件） */
+    private static final int PAGE_GROUP_SOCIAL = 82;
+    /** 会话工具分组页（多账号/扫码CK/收藏/临时会话/下载） */
+    private static final int PAGE_ACCOUNT = 83;
     private static final int PAGE_PLUGIN = 13;
     private static final int PAGE_PORT = 3;
     private static final int PAGE_QZDYNAMIC = 15;
@@ -4788,6 +4794,8 @@ public final class SettingsInjector {
 
     /** 通知红点当前数量（-1=未知/未拉取） */
     private static volatile int sUnread = -1;
+    /** 上次见过的最新公告 id（用于「新公告 Toast」去重，首次为空不弹） */
+    private static volatile String sLastNoticeId = "";
     private static volatile boolean sPollingStarted = false;
     private static volatile android.widget.TextView sBadgeView = null;
 
@@ -4971,6 +4979,42 @@ public final class SettingsInjector {
                                 if (prev >= 0 && n > prev) {
                                     com.tencent.qqlitepro.util.EventToast.notice(n - prev);
                                 }
+                                /*
+                                 * ===== 新公告提示（此前完全缺失）=====
+                                 *
+                                 * 原来这里只查未读数 fetchUnread，
+                                 * 从来没有检测「服务端是否发布了新公告」，
+                                 * 所以「新公告 Toast」永远不弹
+                                 * —— 用户反馈「新消息 Toast 没用」的一半原因。
+                                 *
+                                 * 做法：拉一次公告列表（只取第 1 页），
+                                 * 比较最新一条的 id 与上次记住的 id；
+                                 * 不同就说明有新公告，弹提示并更新记录。
+                                 * 首次运行只记录不弹（避免一装就弹历史公告）。
+                                 */
+                                try {
+                                    java.util.List<com.tencent.qqlitepro.net
+                                            .FeedbackApi.Notice> notices =
+                                            com.tencent.qqlitepro.net.FeedbackApi
+                                                    .fetchList(qq, false, 1);
+                                    if (notices != null && !notices.isEmpty()) {
+                                        com.tencent.qqlitepro.net
+                                                .FeedbackApi.Notice newest = notices.get(0);
+                                        String nid = newest == null ? "" : newest.id;
+                                        if (nid != null && !nid.isEmpty()) {
+                                            String lastId = sLastNoticeId;
+                                            sLastNoticeId = nid;
+                                            if (!lastId.isEmpty() && !nid.equals(lastId)) {
+                                                com.tencent.qqlitepro.util.EventToast
+                                                        .announce(newest.title);
+                                                com.tencent.qqlitepro.util.Log.i(
+                                                        "[事件提示] 检测到新公告 "
+                                                                + nid + " " + newest.title);
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignoredAnn) {
+                                }
                                 h.post(new Runnable() {
                                     @Override
                                     public void run() {
@@ -4999,6 +5043,25 @@ public final class SettingsInjector {
      *   - 屏幕灭 → 用户看不到提示，高频纯属浪费
      *   - 后台   → 同上
      */
+    /**
+     * 供其它功能判断「宿主是否在前台」的公开入口。
+     *
+     * TempChatPage 需要它来区分「从聊天页返回」（应重开临时会话列表）
+     * 和「应用切后台/息屏」（不该弹）。
+     */
+    public static boolean isHostForegroundPublic() {
+        try {
+            android.content.Context ctx =
+                    com.tencent.qqlitepro.util.Ctx.get();
+            if (ctx == null) {
+                return false;
+            }
+            return isHostForeground(ctx);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static boolean isHostForeground(android.content.Context ctx) {
         try {
             /* 1) 屏幕是否点亮 */
@@ -5037,6 +5100,106 @@ public final class SettingsInjector {
         return true;
     }
 
+    /**
+     * 打开 Dialog 类功能后，把设置页容器恢复成它所属的分组页。
+     *
+     * 原因：这类功能（群助手、多账号…）走的是独立全屏 Dialog，
+     * 设置页容器本身不该被它们占用 —— 否则用户关掉 Dialog 后会看到空白页。
+     * 这里立刻把容器重绘成来源分组页，Dialog 盖在上面；关掉后自然回到列表。
+     */
+    private static void reopenGroup(final int page,
+                                    final android.content.Context context,
+                                    final android.view.ViewGroup viewGroup) {
+        try {
+            sCurrentPage = page;
+            viewGroup.removeAllViews();
+            if (page == PAGE_GROUP_SOCIAL) {
+                buildGroupSocial(context, viewGroup);
+            } else if (page == PAGE_ACCOUNT) {
+                buildGroupAccount(context, viewGroup);
+            } else if (page == PAGE_GROUP_MSG) {
+                buildGroupMsg(context, viewGroup);
+            } else {
+                renderMenu(context, viewGroup);
+            }
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("reopenGroup 失败 " + t);
+        }
+    }
+
+    /**
+     * 分组页：消息与回复。
+     *
+     * 把与「消息内容处理」相关的入口收在一起：
+     * 关键词回复、自动回复、AI 总结、定时消息、URL 转语音、发送文件。
+     */
+    private static void buildGroupMsg(android.content.Context context,
+                                      android.view.ViewGroup viewGroup) {
+        viewGroup.addView(backRow(context));
+        viewGroup.addView(section(context, "消息与回复"));
+        viewGroup.addView(navRow(context, "关键词回复", "按关键词触发回复", PAGE_KEYWORD));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "自动回复", "私聊收到消息即回复", PAGE_AUTOREPLY));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "AI 总结设置", "自定义 url / apikey / 风格 / 测试", PAGE_SUMMARY));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "定时消息", "按时自动发送消息", PAGE_AUTO));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "URL 转语音发送", "下载音频 / 选择会话发送", PAGE_VOICE));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "发送文件", "选择任意格式文件发送", PAGE_FILE));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "端口设置",
+                "本地 HTTP 服务器 目前端口 " + com.tencent.qqlitepro.util.Config.port(context), PAGE_PORT));
+        addDivider(viewGroup);
+    }
+
+    /**
+     * 分组页：群与空间。
+     *
+     * 群相关工具 + QQ 动态 + 插件扩展。
+     */
+    private static void buildGroupSocial(android.content.Context context,
+                                         android.view.ViewGroup viewGroup) {
+        viewGroup.addView(backRow(context));
+        viewGroup.addView(section(context, "群与空间"));
+        viewGroup.addView(navRow(context, "群助手", "跨群聚合 / 消息屏蔽档位", 84));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "群邀请处理", "待处理的入群邀请与申请", 85));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "群等级", "群成员等级徽章与详情", 86));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "QQ 动态", "定时点赞 / 评论动态 / 黑名单 / 日志", PAGE_QZDYNAMIC));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "插件管理",
+                "导入 / 删除 / 启停插件 / 运行日志", PAGE_PLUGIN));
+        addDivider(viewGroup);
+    }
+
+    /**
+     * 分组页：会话工具。
+     *
+     * 账号、网页 CK、收藏、已读、临时会话、下载。
+     */
+    private static void buildGroupAccount(android.content.Context context,
+                                          android.view.ViewGroup viewGroup) {
+        viewGroup.addView(backRow(context));
+        viewGroup.addView(section(context, "账号与网页 CK"));
+        viewGroup.addView(navRow(context, "多账号切换", "切换已登录账号 / 登录新账号", 87));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "扫码获取CK", "禁言所需的 CK，扫码获取", 88));
+        addDivider(viewGroup);
+        viewGroup.addView(section(context, "会话与会话列表"));
+        viewGroup.addView(navRow(context, "本地收藏", "长按消息「收藏消息」存本地", 89));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "全部标为已读", "把全部单聊和群聊标为已读", 90));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "临时会话", "查看全部临时会话并进入聊天", PAGE_TEMP_CHAT));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "下载管理", "保存路径 / 查看已下载文件", PAGE_DOWNLOAD));
+        addDivider(viewGroup);
+    }
+
     private static void renderMenu(android.content.Context context, android.view.ViewGroup viewGroup) {
         viewGroup.removeAllViews();
         /*
@@ -5062,51 +5225,37 @@ public final class SettingsInjector {
         /* 顶部：标题 + 右上角通知按钮（带红点） */
         viewGroup.addView(menuHeader(context));
         addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "基础设置", "防撤回 / 翻译接口 / 通用", 1));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "定时消息", "按时自动发送消息", 2));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "关键词回复", "按关键词触发回复", 5));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "自动回复", "私聊收到消息即回复", 6));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "端口设置", "本地 HTTP 服务器 目前端口 " + com.tencent.qqlitepro.util.Config.port(context), 3));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "AI 总结设置", "自定义 url / apikey / 风格 / 测试", 7));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "URL 转语音发送", "下载音频 / 选择会话发送", 8));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "发送文件", "选择任意格式文件发送", 9));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "下载管理", "保存路径 / 查看已下载文件", 10));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "插件管理", "导入 / 删除 / 启停插件 / 拓展功能 / 运行日志", 13));
-        addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "QQ 动态", "定时点赞 / 评论动态 / 黑名单 / 日志", 15));
-        addDivider(viewGroup);
-        /* 需求变更：QQ 邮箱不再占主菜单，改为基础设置里的开关 + 主界面置顶卡片。
-         * 卡片本身点击后进入 PAGE_MAIL（邮箱管理页）。 */
-        /* 需求：消息气泡放在「QQ 动态」与「关于模块」之间 */
-        viewGroup.addView(navRow(context, "消息气泡", "气泡商店 / 已下载 / 恢复默认", 79));
-        addDivider(viewGroup);
         /*
-         * 临时会话总览页。
+         * ===== 主菜单按功能归类（收尾整理）=====
          *
-         * 从「拓展功能」移到这里 —— 它属于会话侧功能，
-         * 放在模块主菜单更符合用户预期。
+         * 原来 17 项平铺，在 468px 的表盘上要滚很久才能找到目标。
+         * 现在按「同类归一」整理成 5 个一级入口 + 2 个独立功能：
+         *
+         *   消息与回复  关键词回复 / 自动回复 / AI 总结 / 定时消息 / 语音 / 发送文件
+         *   聊天外观    防撤回 / 翻译 / 群公告 / 媒体选择器 / 邮箱 / 后缀（即基础设置）
+         *   群与空间    群助手 / 群邀请 / 群等级 / QQ 动态 / 插件管理
+         *   会话工具    多账号 / 扫码CK / 本地收藏 / 全部已读 / 临时会话 / 下载管理
+         *   消息气泡    气泡商店（独立，常用）
+         *
+         * 底部保留：关于模块 / 问题反馈 / 申请内测 / 官方公告
          */
-        viewGroup.addView(navRow(context, "临时会话", "查看全部临时会话并进入聊天", 80));
+        viewGroup.addView(navRow(context, "消息与回复",
+                "关键词 / 自动回复 / AI 总结 / 定时 / 语音", PAGE_GROUP_MSG));
         addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "聊天外观",
+                "防撤回 / 翻译 / 群公告 / 气泡相关", PAGE_FANG));
         addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "关于模块", "版本 / 作者 / 官方群聊", 4));
+        viewGroup.addView(navRow(context, "群与空间",
+                "群助手 / 群邀请 / 等级 / 动态 / 插件", PAGE_GROUP_SOCIAL));
         addDivider(viewGroup);
-        /* 需求：反馈入口放在「关于模块」与「官方公告」之间 */
-        viewGroup.addView(navRow(context, "问题反馈", "提交问题 / 附带崩溃日志", 77));
+        viewGroup.addView(navRow(context, "会话工具",
+                "多账号 / 扫码CK / 收藏 / 临时会话 / 下载", PAGE_ACCOUNT));
         addDivider(viewGroup);
-        /* 需求：内测申请放在「问题反馈」之下、「官方公告」之上 */
-        viewGroup.addView(navRow(context, "申请内测", "查看内测版本 / 申请或取消资格", PAGE_BETA));
+        viewGroup.addView(navRow(context, "消息气泡",
+                "气泡商店 / 已下载 / 恢复默认", PAGE_BUBBLE));
         addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "官方公告", "查看最新公告 / 版本更新", 11));
+        viewGroup.addView(navRow(context, "关于与更新",
+                "版本 / 作者 / 反馈 / 内测 / 公告", PAGE_ABOUT));
     }
 
     private static android.view.View navRow(android.content.Context context, java.lang.String str, java.lang.String str2, int i) {
@@ -5219,6 +5368,51 @@ public final class SettingsInjector {
                 /* 打开后把当前页复位，避免返回时仍停在该"虚拟页" */
                 sCurrentPage = 0;
                 renderMenu(context, viewGroup);
+                break;
+
+            /* ===== 分组页（同类型功能收在一起）===== */
+            case PAGE_GROUP_MSG:
+                buildGroupMsg(context, viewGroup);
+                break;
+            case PAGE_GROUP_SOCIAL:
+                buildGroupSocial(context, viewGroup);
+                break;
+            case PAGE_ACCOUNT:
+                buildGroupAccount(context, viewGroup);
+                break;
+
+            /*
+             * 以下为「打开 Dialog 后回到所属分组页」的虚拟页。
+             * 这些功能都是模块自建的全屏 Dialog，
+             * 不能占用设置页容器（否则关掉 Dialog 后容器是空的）。
+             */
+            case 84:
+                com.tencent.qqlitepro.qqmax.GroupAssistant.show(context);
+                reopenGroup(PAGE_GROUP_SOCIAL, context, viewGroup);
+                break;
+            case 85:
+                com.tencent.qqlitepro.qqmax.GroupInvite.show(context);
+                reopenGroup(PAGE_GROUP_SOCIAL, context, viewGroup);
+                break;
+            case 86:
+                toast(context, "群等级在群聊里自动显示，无需单独设置");
+                reopenGroup(PAGE_GROUP_SOCIAL, context, viewGroup);
+                break;
+            case 87:
+                com.tencent.qqlitepro.qqmax.AccountPage.show(context);
+                reopenGroup(PAGE_ACCOUNT, context, viewGroup);
+                break;
+            case 88:
+                com.tencent.qqlitepro.qqmax.WebLoginUI.show(context, null);
+                reopenGroup(PAGE_ACCOUNT, context, viewGroup);
+                break;
+            case 89:
+                com.tencent.qqlitepro.qqmax.LocalFavs.showList(context);
+                reopenGroup(PAGE_ACCOUNT, context, viewGroup);
+                break;
+            case 90:
+                com.tencent.qqlitepro.qqmax.MarkAllRead.ask(context);
+                reopenGroup(PAGE_ACCOUNT, context, viewGroup);
                 break;
             case 4:
             case 14:
@@ -12424,6 +12618,21 @@ public final class SettingsInjector {
         linearLayout.addView(infoLine(context, "作者", "疏影阑珊"));
         linearLayout.addView(infoLine(context, "官方群聊", "801524531"));
         linearLayout.addView(infoLine(context, "开源许可", "GPL-3.0"));
+
+        /*
+         * 收尾整理时「问题反馈 / 申请内测 / 官方公告」三个入口被误删，
+         * 它们对应的页面其实都还在（FeedbackPage / BetaPage / buildNotice），
+         * 只是没有按钮能点进去。这里补回，位置保持原来的顺序。
+         */
+        makeGroupGap(linearLayout);
+        linearLayout.addView(navRow(context, "问题反馈",
+                "提交问题 / 查看回复 / 上传日志", 77));
+        makeGroupGap(linearLayout);
+        linearLayout.addView(navRow(context, "申请内测",
+                "获取内测资格与新版安装包", PAGE_BETA));
+        makeGroupGap(linearLayout);
+        linearLayout.addView(navRow(context, "官方公告",
+                "版本动态 / 功能预告 / 维护通知", 11));
         makeGroupGap(linearLayout);
         android.widget.TextView textViewText2 = text(context, "模块状态", ACCENT, 14.0f, 8388611);
         textViewText2.setPadding(0, dp(context, 8.0f), 0, 0);

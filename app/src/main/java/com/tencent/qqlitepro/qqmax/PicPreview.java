@@ -150,10 +150,54 @@ public final class PicPreview {
      * is only a fallback; hidden-API restrictions can defeat it).
      */
     private static volatile WeakReference<Activity> topActivityRef;
+    /** install 时还拿不到 Context，等首个 onResume 再补依赖开关 */
+    private static volatile boolean sNeedFixDependency = false;
 
     public static synchronized void install() {
         if (installed) return;
         installed = true;
+        /*
+         * ===== 依赖补齐（收尾修复）=====
+         *
+         * 本功能只能拦截「作者的媒体选择器」这条链路，而那条链路由
+         * 基础设置里的「切换媒体选择器」(Config.systemMediaPickerEnabled)
+         * 控制。该开关默认关闭，关着的时候选图直接走系统原生选择器，
+         * 我们的 onPicked 永远不会被调用 —— 用户侧表现就是
+         * 「图片预览发送没效果」。
+         *
+         * 之前只在「用户手动点开关」时提示/自动开启，但：
+         *   · 老用户早就把 image_preview_before_send 打开了，
+         *     不会再经过 setter，所以永远补不上依赖；
+         *   · 每次启动日志都是
+         *     「作者「切换媒体选择器」=关 … 预览不会触发」
+         *
+         * 因此在安装时直接补齐一次（用户既然开了预览就是需要它）。
+         */
+        try {
+            /*
+             * 没有现成的全局 Context，用前台 Activity 的 applicationContext；
+             * 若此时还没有 Activity（install 早于首个 onResume），
+             * 就把补齐动作推迟到第一次拿到 Activity 时执行。
+             */
+            android.content.Context app = null;
+            WeakReference<Activity> ref = topActivityRef;
+            Activity act = ref == null ? null : ref.get();
+            if (act != null) {
+                app = act.getApplicationContext();
+                if (app == null) app = act;
+            }
+            if (app != null) {
+                if (Boolean.FALSE.equals(authorPickerEnabled(app))) {
+                    com.tencent.qqlitepro.util.Config
+                            .setSystemMediaPickerEnabled(app, true);
+                    Kernel.log("[图片预览] 已自动开启依赖开关「切换媒体选择器」");
+                }
+            } else {
+                sNeedFixDependency = true;
+            }
+        } catch (Throwable t) {
+            Kernel.log("[图片预览] 依赖开关补齐失败（可手动开启）: " + t);
+        }
         try {
             Class<?> mph = Class.forName(
                     "com.tencent.qqlitepro.hook.MediaPickerHook", false,
@@ -205,6 +249,21 @@ public final class PicPreview {
                     if (param.thisObject instanceof Activity) {
                         topActivityRef = new WeakReference<Activity>(
                                 (Activity) param.thisObject);
+                        if (sNeedFixDependency) {
+                            sNeedFixDependency = false;
+                            try {
+                                Activity a = (Activity) param.thisObject;
+                                android.content.Context app = a.getApplicationContext();
+                                if (app == null) app = a;
+                                if (Boolean.FALSE.equals(authorPickerEnabled(app))) {
+                                    com.tencent.qqlitepro.util.Config
+                                            .setSystemMediaPickerEnabled(app, true);
+                                    Kernel.log("[图片预览] 已自动开启依赖开关"
+                                            + "「切换媒体选择器」（延迟补齐）");
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
                     }
                 }
             });

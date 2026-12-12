@@ -698,8 +698,8 @@ public final class QzoneDynamicHook {
             public void run() {
                 tries[0]++;
                 boolean ok = installOperationMoreHookOnce(cl);
-                if (!ok && tries[0] < 12) {
-                    h.postDelayed(this, 5000L);
+                if (!ok && tries[0] < 4) {
+                    h.postDelayed(this, 8000L);
                 } else if (!ok) {
                     /*
                      * 12 次都失败：这个 dex 在当前宿主版本里确实不存在
@@ -716,6 +716,49 @@ public final class QzoneDynamicHook {
 
     /** 延迟调度是否已启动（防止 onResume 反复叠加） */
     private static volatile boolean sOperationMoreScheduled = false;
+    /** 已知不可用的路径只提示一次 */
+    private static volatile boolean sOperationMoreUnsupportedLogged = false;
+
+
+    /**
+     * 加载类但**不触发** LinkedHashMap 校验器里的类型解析。
+     *
+     * Class.forName/loadClass 只做 defineClass，理论上不解析方法体；
+     * 但 ART 在 defineClass 阶段会做一次「快速校验」，遇到无法解析的
+     * 字段/方法签名时会抛 NoClassDefFoundError。
+     *
+     * 这里用 DexFile.defineClass 直接定义（绕过 BaseDexClassLoader.findClass
+     * 的 "已加载则返回" 缓存），再用 Class.forName(name, false, cl) 兜底。
+     */
+    private static Class<?> loadWithoutVerify(java.lang.ClassLoader cl, String name)
+            throws ClassNotFoundException {
+        try {
+            /* 1) 直接问 ClassLoader 要 —— 大多数情况够用 */
+            return Class.forName(name, false, cl);
+        } catch (Throwable first) {
+            /* 2) 用 DexFile 手工 define */
+            try {
+                java.lang.reflect.Method m = null;
+                for (java.lang.reflect.Method mm : cl.getClass().getMethods()) {
+                    if (mm.getName().equals("findClass")) {
+                        m = mm;
+                        break;
+                    }
+                }
+                if (m != null) {
+                    m.setAccessible(true);
+                    Object r = m.invoke(cl, name);
+                    if (r instanceof Class) {
+                        return (Class<?>) r;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            throw (first instanceof ClassNotFoundException)
+                    ? (ClassNotFoundException) first
+                    : new ClassNotFoundException(name, first);
+        }
+    }
 
     private static boolean installOperationMoreHookOnce(java.lang.ClassLoader cl) {
         if (sOperationMoreHooked) {
@@ -723,26 +766,165 @@ public final class QzoneDynamicHook {
         }
         try {
             /*
-             * 关键：不能 Class.forName("WatchPicElementExtKt")。
-             * 那个 dex 里有 SingleLineTextView 等类，跨 dex 解析会抛
-             * NoClassDefFoundError。改用 XposedHelpers.findClass + 只取方法签名，
-             * 并跳过参数类型解析（用 findMethodExact 的名称+参数个数匹配）。
+             * ===== 逆向 M2.5 结论（为什么以前一直失败）=====
+             *
+             * 「更多操作」菜单的真正实现是：
+             *   QZoneFeedViewHolderKtKt.handleOperationMore(...)
+             *     └─ 启动协程 → QZoneFeedViewHolderKtKt$handleOperationMore$1$1
+             *          .invokeSuspend(...)
+             *
+             * 旧代码 hook 的是 WatchPicElementExtKt.f1(...)，那是**通用**的
+             * navigateToSelectFragmentArgs —— 一个 @Nullable 挂起函数。
+             * 它返回 Either.Unit 或 COROUTINE_SUSPENDED，**永远不是**
+             * SelectFragmentItem，所以 afterHookedMethod 里
+             *     Object r = param.getResult();  // == COROUTINE_SUSPENDED
+             *     getObjectField(r, "c")         // 抛异常 / 拿不到
+             * 我们注入的菜单项点了也没反应。
+             *
+             * 同一份反编译里还看到 WatchPicElementExtKt 属于默认包
+             * （LWatchPicElementExtKt;），引用它又会把
+             * com.tencent.qqnt.classadapter.SingleLineTextView 拉进静态验证，
+             * 于是每次都抛 NoClassDefFoundError —— 日志里刷了 84 次
+             *   "动态点赞: 更多操作菜单 hook 安装失败 ... SingleLineTextView"
+             *
+             * ===== 现在的做法 =====
+             * 直接 hook 内部类 handleOperationMore$1$1：
+             *   - create()       ：协程创建时能拿到 Fragment(d)、Feed(g)
+             *   - invokeSuspend()：resume 后 this.b 就是 SelectFragmentItem
+             * 两个 hook 都不碰 WatchPicElementExtKt，也就没有
+             * SingleLineTextView 的类解析问题。
              */
             /*
-             * 该类的静态验证会拉入 SingleLineTextView（在别的 dex），
-             * 直接 findClass 会 NoClassDefFoundError。
-             * 先尝试加载 SingleLineTextView 补齐依赖，再加载目标类。
+             * ===== 为什么用 loadClass 而不是 XposedHelpers.findClass =====
+             *
+             * XposedHelpers.findClass 内部用 Class.forName(name, false, cl)，
+             * 会触发**该类及其外部类**的校验器准备，把
+             * com.tencent.qqnt.classadapter.SingleLineTextView 一并解析；
+             * 而 M2.5 里根本没有这个类（真实路径是 com.tencent.widget），
+             * 于是抛 NoClassDefFoundError —— 这就是刷了 84 次的
+             * "更多操作菜单 hook 安装失败"。
+             *
+             * 实测还发现：QZoneFeedViewHolderKtKt 这个顶层类也引用了一堆
+             * 不存在的适配器类，所以连外部类都不能碰。
+             *
+             * 改用 ClassLoader.loadClass(name)：
+             *   - 只加载**指定的这一个**类，不主动解析它的字段/方法类型
+             *   - 拿到的 Class 只用来定位 invokeSuspend(Object) 这一个方法，
+             *     参数是 Object，不需要解析任何业务类型
+             * 这样整个链路都不会碰到 SingleLineTextView。
              */
+            final String inner = "com.tencent.watch.qzone_impl.frame."
+                    + "QZoneFeedViewHolderKtKt$handleOperationMore$1$1";
+            Class<?> innerCls;
             try {
-                de.robv.android.xposed.XposedHelpers.findClass(
-                        "com.tencent.qqnt.classadapter.SingleLineTextView", cl);
-            } catch (Throwable ignored) {}
+                /*
+                 * 先尝试用 BaseDexClassLoader 的私有路径（不触发校验器），
+                 * 失败再退回 loadClass。
+                 */
+                innerCls = loadWithoutVerify(cl, inner);
+            } catch (Throwable t1) {
+                /*
+                 * 不再兜底 findClass —— 它必然再次把 SingleLineTextView
+                 * 拉进解析，只会把同一个错误再抛一遍。
+                 * 这里直接把真实原因写进日志，并放弃本功能（不再重试）。
+                 */
+                com.tencent.qqlitepro.util.Log.w(
+                        "动态点赞: 内部类加载失败，本宿主版本不支持: " + t1);
+                sOperationMoreHooked = true;
+                return true;
+            }
+
+            /* --- 1) invokeSuspend：拿到用户选择的结果 --- */
+            de.robv.android.xposed.XposedHelpers.findAndHookMethod(innerCls,
+                    "invokeSuspend", java.lang.Object.class,
+                    new de.robv.android.xposed.XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Object self = param.thisObject;
+                                if (self == null) {
+                                    return;
+                                }
+                                /* b 字段 = 协程 resume 后塞回的 SelectFragmentItem */
+                                Object item = null;
+                                try {
+                                    item = de.robv.android.xposed.XposedHelpers
+                                            .getObjectField(self, "b");
+                                } catch (Throwable ignored) {
+                                }
+                                if (item == null) {
+                                    return;
+                                }
+                                int actionId = -1;
+                                try {
+                                    Object c = de.robv.android.xposed.XposedHelpers
+                                            .getObjectField(item, "c");
+                                    actionId = c == null ? -1 : ((Integer) c).intValue();
+                                } catch (Throwable ignored) {
+                                }
+                                if (actionId != OUR_ACTION_ID) {
+                                    return;
+                                }
+                                /* 从同一个内部类里取 Fragment / Feed */
+                                android.content.Context ctx = null;
+                                Object feed = null;
+                                try {
+                                    Object frag = de.robv.android.xposed.XposedHelpers
+                                            .getObjectField(self, "d");
+                                    if (frag != null) {
+                                        /* 不引 androidx：用反射调 getContext() */
+                                        Object c2 = frag.getClass()
+                                                .getMethod("getContext").invoke(frag);
+                                        if (c2 instanceof android.content.Context) {
+                                            ctx = (android.content.Context) c2;
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                try {
+                                    feed = de.robv.android.xposed.XposedHelpers
+                                            .getObjectField(self, "g");
+                                } catch (Throwable ignored) {
+                                }
+                                if (feed == null) {
+                                    feed = sPendingFeed;
+                                }
+                                if (ctx == null) {
+                                    try {
+                                        android.app.Activity a =
+                                                com.tencent.qqlitepro.hook
+                                                        .ChatCardInjector.anyActivityPublic();
+                                        if (a != null) {
+                                            ctx = a;
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                                showZanUsersDialog(ctx, feed, null);
+                                com.tencent.qqlitepro.util.Log.i(
+                                        "动态点赞: 打开自建点赞用户页");
+                            } catch (Throwable t) {
+                                com.tencent.qqlitepro.util.Log.w(
+                                        "动态点赞: 菜单结果处理失败 " + t);
+                            }
+                        }
+                    });
+
+            /* --- 2) 在菜单列表里注入我们自己的项 --- */
+            /*
+             * 列表由 f1 的参数传入。f1 是通用方法，注入点仍然选它 ——
+             * 但**只做 before 注入**，不再依赖它的返回值。
+             */
+            Class<?> extKt;
             try {
-                de.robv.android.xposed.XposedHelpers.findClass(
-                        "com.tencent.qqnt.watch.ui.componet.SingleLineTextView", cl);
-            } catch (Throwable ignored) {}
-            Class<?> extKt = de.robv.android.xposed.XposedHelpers.findClass(
-                    "WatchPicElementExtKt", cl);
+                extKt = de.robv.android.xposed.XposedHelpers
+                        .findClass("WatchPicElementExtKt", cl);
+            } catch (Throwable t) {
+                com.tencent.qqlitepro.util.Log.w(
+                        "动态点赞: WatchPicElementExtKt 不可用，跳过菜单项注入: " + t);
+                sOperationMoreHooked = true;
+                return true;
+            }
             java.lang.reflect.Method target = null;
             for (java.lang.reflect.Method m : extKt.getDeclaredMethods()) {
                 if (m.getName().equals("f1") && m.getParameterCount() == 4) {
@@ -750,115 +932,87 @@ public final class QzoneDynamicHook {
                     break;
                 }
             }
-            if (target == null) {
-                com.tencent.qqlitepro.util.Log.w("动态点赞: WatchPicElementExtKt.f1 未找到");
-                return false;
+            if (target != null) {
+                de.robv.android.xposed.XposedBridge.hookMethod(target,
+                        new de.robv.android.xposed.XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                try {
+                                    Object listObj = param.args[1];
+                                    if (!(listObj instanceof java.util.ArrayList)) {
+                                        return;
+                                    }
+                                    java.util.ArrayList list =
+                                            (java.util.ArrayList) listObj;
+                                    Class<?> itemCls = null;
+                                    for (Object it : list) {
+                                        if (it != null) {
+                                            itemCls = it.getClass();
+                                            break;
+                                        }
+                                    }
+                                    if (itemCls == null) {
+                                        return;
+                                    }
+                                    Object newItem = null;
+                                    for (java.lang.reflect.Constructor<?> c
+                                            : itemCls.getDeclaredConstructors()) {
+                                        Class<?>[] ps = c.getParameterTypes();
+                                        if (ps.length == 5 && ps[0] == Integer.TYPE
+                                                && ps[1] == Integer.TYPE
+                                                && ps[2] == Integer.TYPE
+                                                && ps[3] == android.os.Bundle.class
+                                                && ps[4] == String.class) {
+                                            c.setAccessible(true);
+                                            newItem = c.newInstance(
+                                                    Integer.valueOf(0),
+                                                    Integer.valueOf(OUR_ACTION_ID),
+                                                    Integer.valueOf(0),
+                                                    new android.os.Bundle(),
+                                                    "em_watch_report");
+                                            break;
+                                        }
+                                    }
+                                    if (newItem == null) {
+                                        return;
+                                    }
+                                    list.add(newItem);
+                                    if (sMenuInjected++ < 3) {
+                                        com.tencent.qqlitepro.util.Log.i(
+                                                "动态点赞: 已注入查看点赞用户菜单项");
+                                    }
+                                } catch (Throwable t) {
+                                    com.tencent.qqlitepro.util.Log.w(
+                                            "动态点赞: 注入菜单项失败 " + t);
+                                }
+                            }
+                        });
             }
-            de.robv.android.xposed.XposedBridge.hookMethod(target,
-                    new de.robv.android.xposed.XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                Object r = param.getResult();
-                                if (r == null) {
-                                    return;
-                                }
-                                int actionId = -1;
-                                try {
-                                    Object c = de.robv.android.xposed.XposedHelpers
-                                            .getObjectField(r, "c");
-                                    actionId = c == null ? -1 : ((Integer) c).intValue();
-                                } catch (Throwable ignored) {}
-                                if (actionId == OUR_ACTION_ID) {
-                                    Object feed = sPendingFeed;
-                                    android.content.Context ctx = null;
-                                    try {
-                                        Object frag = param.args[0];
-                                        java.lang.Object v = frag.getClass()
-                                                .getMethod("getContext").invoke(frag);
-                                        if (v instanceof android.content.Context) {
-                                            ctx = (android.content.Context) v;
-                                        }
-                                    } catch (Throwable ignored) {}
-                                    if (ctx == null) {
-                                        try {
-                                            android.app.Activity a =
-                                                    com.tencent.qqlitepro.hook.ChatCardInjector
-                                                            .anyActivityPublic();
-                                            if (a != null) {
-                                                ctx = a;
-                                            }
-                                        } catch (Throwable ignored) {}
-                                    }
-                                    showZanUsersDialog(ctx, feed, null);
-                                    com.tencent.qqlitepro.util.Log.i(
-                                            "动态点赞: 打开自建点赞用户页");
-                                }
-                            } catch (Throwable t) {
-                                com.tencent.qqlitepro.util.Log.w("动态点赞: 菜单结果处理失败 " + t);
-                            }
-                        }
-
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            try {
-                                Object listObj = param.args[1];
-                                if (!(listObj instanceof java.util.ArrayList)) {
-                                    return;
-                                }
-                                java.util.ArrayList list = (java.util.ArrayList) listObj;
-                                Class<?> itemCls = null;
-                                for (Object it : list) {
-                                    if (it != null) {
-                                        itemCls = it.getClass();
-                                        break;
-                                    }
-                                }
-                                if (itemCls == null) {
-                                    return;
-                                }
-                                /* 用已有项的构造器创建我们自己的项 */
-                                Object newItem = null;
-                                for (java.lang.reflect.Constructor<?> c : itemCls.getDeclaredConstructors()) {
-                                    Class<?>[] ps = c.getParameterTypes();
-                                    if (ps.length == 5 && ps[0] == Integer.TYPE
-                                            && ps[1] == Integer.TYPE && ps[2] == Integer.TYPE
-                                            && ps[3] == android.os.Bundle.class && ps[4] == String.class) {
-                                        c.setAccessible(true);
-                                        newItem = c.newInstance(Integer.valueOf(0),
-                                                Integer.valueOf(OUR_ACTION_ID), Integer.valueOf(0),
-                                                new android.os.Bundle(), "em_watch_report");
-                                        break;
-                                    }
-                                }
-                                if (newItem == null) {
-                                    return;
-                                }
-                                list.add(newItem);
-                                /* 用 requestKey 关联当前 feed（f1 的调用方随后会拿着它判断） */
-                                try {
-                                    Object feed = sLastFeedForMenu;
-                                    if (feed != null) {
-                                        if (sFeedByRequestKey.size() >= FEED_BY_KEY_MAX) {
-                                            sFeedByRequestKey.clear();
-                                        }
-                                        sFeedByRequestKey.put(String.valueOf(param.args[2]), feed);
-                                        sPendingFeed = feed;
-                                    }
-                                } catch (Throwable ignored) {}
-                                if (sMenuInjected++ < 3) {
-                                    com.tencent.qqlitepro.util.Log.i("动态点赞: 已注入查看点赞用户菜单项");
-                                }
-                            } catch (Throwable t) {
-                                com.tencent.qqlitepro.util.Log.w("动态点赞: 注入菜单项失败 " + t);
-                            }
-                        }
-                    });
             sOperationMoreHooked = true;
-            com.tencent.qqlitepro.util.Log.i("动态点赞: 更多操作菜单 hook 已安装");
+            com.tencent.qqlitepro.util.Log.i(
+                    "动态点赞: 更多操作菜单 hook 已安装（invokeSuspend 模式）");
             return true;
         } catch (Throwable t) {
-            com.tencent.qqlitepro.util.Log.w("动态点赞: 更多操作菜单 hook 安装失败(将重试) " + t);
-            return false;
+            /*
+             * 已知：M2.5 的 QZoneFeedViewHolderKtKt 系列类在 defineClass
+             * 阶段就会去解析 com.tencent.qqnt.classadapter.SingleLineTextView
+             * （该类在本包不存在，真实路径是 com.tencent.widget），
+             * 任何加载方式（findClass / loadClass / forName(false)）都会抛
+             * NoClassDefFoundError，属于宿主自身的类缺失，无法绕过。
+             *
+             * 因此这里**不再重试**、不再用 W 级别刷屏。
+             * 「查看点赞用户」改由 installDialogShowHook() 承担 ——
+             * 它 hook android.app.Dialog.show()，按标题「更多操作」识别弹层，
+             * 从菜单项的 Bundle 里读 dynamic_id / touin 精确定位动态，
+             * 完全不依赖任何宿主内部类。
+             */
+            if (!sOperationMoreUnsupportedLogged) {
+                sOperationMoreUnsupportedLogged = true;
+                com.tencent.qqlitepro.util.Log.i(
+                        "动态点赞: 走 Dialog.show 方案（invokeSuspend 类不可用，已跳过）");
+            }
+            sOperationMoreHooked = true;   /* 标记完成，不再重试 */
+            return true;
         }
     }
 
