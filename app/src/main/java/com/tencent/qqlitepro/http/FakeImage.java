@@ -6,7 +6,21 @@ public final class FakeImage {
     public static final java.lang.String DOWNLOAD_DIR = "/sdcard/QQMax增强/downloads";
     private static final java.lang.String MD5_MAP_FILE = "/sdcard/QQMax增强/tmp/.img_md5.map";
     public static final java.lang.String PARTS_DIR = "/sdcard/QQMax增强/downloads/.parts";
-    public static final long SHARD_BYTES = 20971520;
+    /**
+     * ===== 分片阈值（按需求调大，减少分段）=====
+     *
+     * 原来是 20971520（20MB）—— 一张大图或一段长语音很容易超过，
+     * 于是被切成多片。接收端必须集齐所有分片才能还原，
+     * 中间任意一片丢失/过期就永远还原不出来
+     * —— 这就是用户反馈的「分段过多、识别不全」。
+     *
+     * 提到 90MB（接近 QQ 单文件上限）后，
+     * 绝大多数图片/语音文件都是一片完成，不再有「缺片」问题。
+     *
+     * 注意：仍保留分片能力（>90MB 依然会切），
+     * 因为偶发超大文件还是需要它，不能直接关掉。
+     */
+    public static final long SHARD_BYTES = 90L * 1024L * 1024L;
     private static final java.lang.String SHARD_PATH_FILE = "/sdcard/QQMax增强/tmp/.shard_paths_img.map";
     private static final java.lang.String TMP_DIR = "/sdcard/QQMax增强/tmp";
 

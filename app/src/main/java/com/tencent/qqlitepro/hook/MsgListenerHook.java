@@ -3,6 +3,10 @@ package com.tencent.qqlitepro.hook;
 /* JADX INFO: loaded from: classes.dex */
 public final class MsgListenerHook {
     private static final long AI_REPLY_COOLDOWN_MS = 15000;
+    /** 消息列表缓存日志计数（降噪） */
+    private static volatile int sCacheLog = 0;
+    /** AI 作用会话拦截日志计数（只打前几条，避免刷屏） */
+    private static volatile int sAiScopeLog = 0;
     private static final long DISPATCH_DEDUP_MS = 300000;
     private static final long REPLY_COOLDOWN_MS = 3000;
     private static final long REPLY_DEDUP_MS = 600000;
@@ -506,30 +510,36 @@ public final class MsgListenerHook {
                             java.lang.String strIdString = idString(it.next());
                             if (strIdString != null) {
                                 /*
-                                 * ===== 修复「撤回自身发送消息时描边异常」=====
+                                 * ===== 边界处理：只保留对端撤回 =====
                                  *
-                                 * 旧实现：自身消息直接跳过，不 markRecalled。
-                                 * 于是自己发的消息被撤回时：
-                                 *   - recalled 状态没打上
-                                 *   - 描边只能靠 isRecallRecord 的其它路径，时序不稳
-                                 *   - 表现为"有时框到头像、有时框不全"
+                                 * 需求：「只保留对端撤回，自己的撤回正常消失」。
                                  *
-                                 * 而且 isSelfMessage() 依赖内存缓存，
-                                 * 自己刚发的消息可能还没缓存 → 判断失效 → 走错分支。
+                                 * 上一版为了让描边逻辑统一，把自身消息也 markRecalled 了，
+                                 * 结果自己撤回的消息仍留在列表里（被打上红边）
+                                 * —— 但用户自己的撤回是**主动行为**，
+                                 * 应该像宿主原生一样直接消失，不该被"保护"。
                                  *
-                                 * 现在：**自身消息也正常标记 recalled**，
-                                 * 让描边逻辑与其他消息完全一致（只是颜色可区分）。
+                                 * 所以这里分两支：
+                                 *   对端撤回 → markRecalled（保留原文 + 红边）
+                                 *   自身撤回 → forget（彻底从镜像里清掉，让它正常消失）
                                  */
-                                msgCache.markRecalled(strIdString);
                                 boolean self = false;
                                 try {
                                     self = msgCache.isSelfMessage(strIdString);
                                 } catch (Throwable ignored) {
                                 }
-                                com.tencent.qqlitepro.util.Log.i("捕获撤回/删除: msgId="
-                                        + strIdString + " peer=" + str2
-                                        + (self ? " (自身消息)" : ""));
-                                i2 = 1;
+                                if (self) {
+                                    msgCache.forget(strIdString);
+                                    com.tencent.qqlitepro.util.Log.i(
+                                            "自身撤回，不保留: msgId=" + strIdString
+                                                    + " peer=" + str2);
+                                } else {
+                                    msgCache.markRecalled(strIdString);
+                                    com.tencent.qqlitepro.util.Log.i(
+                                            "捕获对端撤回: msgId=" + strIdString
+                                                    + " peer=" + str2);
+                                    i2 = 1;
+                                }
                             }
                         }
                     }
@@ -618,7 +628,15 @@ public final class MsgListenerHook {
                 com.tencent.qqlitepro.util.Log.i("本次向灰条投喂原文 " + i4 + " 条");
             }
             if (i3 > 0) {
-                com.tencent.qqlitepro.util.Log.i("消息列表缓存成功 " + i3 + " 条");
+                /*
+                 * 日志降噪：这条在每次消息列表更新时都会打，
+                 * 实测单日 1028 次，是日志膨胀的主要来源之一。
+                 * 改成前 20 次 + 逢 200 次打印。
+                 */
+                if (sCacheLog++ < 20 || sCacheLog % 200 == 0) {
+                    com.tencent.qqlitepro.util.Log.i("消息列表缓存成功 " + i3
+                            + " 条（第 " + sCacheLog + " 次）");
+                }
             }
         }
     }
@@ -784,6 +802,27 @@ public final class MsgListenerHook {
         java.lang.String str2 = strFieldString2;
         boolean zKeywordReplyEnabled = com.tencent.qqlitepro.util.Config.keywordReplyEnabled(contextAppContext);
         boolean zAutoReplyEnabled = com.tencent.qqlitepro.util.Config.autoReplyEnabled(contextAppContext);
+        /*
+         * AI 作用会话闸门（需求）：AI 功能页可以把 AI 限制在指定会话。
+         *
+         * 这里统一拦截，优于在每个 AI 调用点各判一次：
+         * 关键词 AI 回复、AI 自动回复、AI 总结都从这里往下走。
+         * 若当前会话不在允许列表里，就把两个 AI 相关开关都关掉，
+         * 后面所有分支自然跳过，行为与「功能未开启」完全一致。
+         */
+        try {
+            java.lang.String scopeUid = fieldString(obj, "peerUid");
+            if ((zKeywordReplyEnabled || zAutoReplyEnabled)
+                    && !com.tencent.qqlitepro.qqmax.AiHub.allows(scopeUid)) {
+                zKeywordReplyEnabled = false;
+                zAutoReplyEnabled = false;
+                if (sAiScopeLog++ < 5) {
+                    com.tencent.qqlitepro.util.Log.i(
+                            "[AI] 会话不在作用范围，跳过 uid=" + scopeUid);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         if (zKeywordReplyEnabled || zAutoReplyEnabled) {
             java.lang.String strFieldString3 = fieldString(obj, "peerUid");
             int iFieldInt = fieldInt(obj, "chatType", 2);

@@ -140,73 +140,35 @@ public final class WebLoginUI {
             ws.setJavaScriptEnabled(true);
             ws.setDomStorageEnabled(true);
             /*
-             * ===== 修复「扫码获取CK 的内置浏览器界面太大」=====
+             * ===== 修复「内置浏览器界面太大」（截图问题）=====
              *
-             * 根因：setUseWideViewPort(true) 会启用网页自己的
-             * <meta name="viewport">，此时 **setInitialScale 被忽略**
-             * （viewport 优先级更高）。QQ 登录页写的是
-             *   width=device-width, initial-scale=1
-             * 在 160dp 的表盘上按 1 CSS px = 1 dp 渲染，
-             * 于是整页被放大到只有左上角一小块可见 ——
-             * 用户看到的就是「界面太大、内容溢出」。
+             * 实测：网页按 1:1 渲染时内容远超 160dp 表面，
+             * 用户只能看到左上角一小块，需要不停拖动才能找到登录按钮。
              *
-             * 正确做法：关掉 wide viewport，让 WebView 用固定宽度布局，
-             * 再由 setInitialScale 统一缩放；同时用 textZoom 保证
-             * 文字不会被二次放大。overview mode 保留（首屏自适应）。
-             */
-            /*
-             * ===== 缩放策略 =====
-             *
-             * 关掉 useWideViewPort：这样 WebView 不会去读页面里的
-             * <meta viewport>（QQ 登录页写的是 width=device-width,
-             * initial-scale=1，在 160dp 表盘上会按 1:1 渲染导致溢出），
-             * 而是使用「固定布局宽度」模式，
-             * 此时 setInitialScale 才能真正控制整体缩放比例。
-             *
-             * loadWithOverviewMode 保留：首屏自动缩放到完整可见。
+             * 三个一起调才有效：
+             *   1) setUseWideViewPort(false)
+             *      不读网页自己的 <meta viewport>，避免 QQ 登录页
+             *      按 width=device-width,initial-scale=1 撑成桌面宽度
+             *   2) setInitialScale(缩到约 42%)
+             *      QQ 登录页按 ~380 CSS px 设计，
+             *      160dp 屏上正确比例是 160/380 ≈ 42%
+             *      （上一版写成 380/160=238%，是把它放大 2.38 倍，
+             *        这才是「界面太大」的真正原因）
+             *   3) SINGLE_COLUMN 排版
+             *      窄屏单列显示，避免横向滚动条
              */
             ws.setUseWideViewPort(false);
             ws.setLoadWithOverviewMode(true);
             ws.setSupportZoom(true);
             ws.setBuiltInZoomControls(true);
             ws.setDisplayZoomControls(false);
-            /* 单列排版：避免窄屏出现横向滚动条 */
             ws.setLayoutAlgorithm(android.webkit.WebSettings.LayoutAlgorithm.SINGLE_COLUMN);
-            /*
-             * ===== 修复「扫码获取CK 的内置浏览器界面太大」（真正的根因）=====
-             *
-             * 旧公式写反了：
-             *     int scale = Math.round(380f * 100f / Math.max(1, wDp));
-             * 表盘 wDp=160 时算出 380/160*100 = 238%，
-             * 也就是把页面**放大 2.38 倍** —— 难怪整页溢出屏幕。
-             *
-             * setInitialScale 的语义是「按百分比缩放页面」，
-             * 100 = 原始大小。QQ 登录页按手机竖屏设计，
-             * 目标布局宽度约 380 CSS px，要塞进 160dp 的屏幕里，
-             * 正确的比例是：
-             *
-             *     scale(%) = wDp / 380 * 100
-             *
-             * 160dp → 160/380*100 ≈ 42%，页面整体缩小到 42%，
-             * 正好把 380px 宽的内容完整显示在 160dp 里。
-             *
-             * 配合上面关掉的 useWideViewPort：
-             * 没有 viewport 干预时，setInitialScale 直接决定
-             * 「1 CSS px 对应多少屏幕像素」，
-             * 42% 就是 1css ≈ 0.42dp，整页等比缩小，不裁切。
-             * overview mode 保留，首屏自动铺满。
-             */
             try {
                 float density = ctx.getResources().getDisplayMetrics().density;
                 int wDp = (int) (ctx.getResources().getDisplayMetrics().widthPixels / density);
-                /*
-                 * 目标布局宽度：QQ 登录页在手机上是 ~380 CSS px。
-                 * 若实际屏幕更宽（如 200dp），比例会 >100%，
-                 * 此时不放大（保持 100%），避免字被拉大。
-                 */
                 int scale = Math.round(wDp * 100f / 380f);
-                if (scale < 25) scale = 25;      /* 极小屏兜底 */
-                if (scale > 100) scale = 100;    /* 大屏不放大 */
+                if (scale < 25) scale = 25;
+                if (scale > 100) scale = 100;
                 ws.setTextZoom(100);
                 webView.setInitialScale(scale);
                 Kernel.log("[扫码CK] WebView 缩放=" + scale + "% (屏宽 "
@@ -260,7 +222,57 @@ public final class WebLoginUI {
             LinearLayout bar = new LinearLayout(ctx);
             bar.setOrientation(LinearLayout.HORIZONTAL);
             bar.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 12));
-            saveButton = barButton(ctx, "保存CK", true, new View.OnClickListener() {
+
+            /*
+             * ===== 新增「直接获取」按钮（整合 + 修复读不到 CK）=====
+             *
+             * 原来只有「保存CK」——而它依赖 WebView 的 CookieManager，
+             * 在宿主自建 CookieStore 的环境里经常读不到 skey，
+             * 用户扫码登录完还是提示「还没检测到登录票据」。
+             *
+             * CkHarvester 走的是宿主的 mqq.manager.TicketManager
+             * （getSkey / getPskey / getPt4Token / getVkey），
+             * 这是 QQ 登录态里已经存在的票据，不需要再扫码。
+             *
+             * 所以把这个按钮放在最左边、作为首选路径；
+             * 扫码只作为「票据中心也没有」时的兜底。
+             */
+            bar.addView(barButton(ctx, "直接获取", true, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (statusView != null) {
+                        statusView.setText("正在从宿主票据中心读取…");
+                    }
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            final boolean ok = com.tencent.qqlitepro.qqmax
+                                    .CkHarvester.harvestAndSave();
+                            final String msg = com.tencent.qqlitepro.qqmax
+                                    .CkHarvester.statusText();
+                            new android.os.Handler(android.os.Looper.getMainLooper())
+                                    .post(new Runnable() {
+                                        @Override public void run() {
+                                            if (statusView != null) {
+                                                statusView.setText(ok
+                                                        ? ("已获取：" + msg + "\n可以关闭本页了。")
+                                                        : ("没取到：" + msg
+                                                                + "\n请用下方网页登录，或确认已登录 QQ"));
+                                            }
+                                            if (ok) {
+                                                try {
+                                                    Toast.makeText(ctx, "CK 已获取",
+                                                            Toast.LENGTH_SHORT).show();
+                                                } catch (Throwable ignored) {
+                                                }
+                                            }
+                                        }
+                                    });
+                        }
+                    }, "qqmax-ck").start();
+                }
+            }));
+
+            saveButton = barButton(ctx, "保存CK", false, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     // Already saved this session (the button now reads

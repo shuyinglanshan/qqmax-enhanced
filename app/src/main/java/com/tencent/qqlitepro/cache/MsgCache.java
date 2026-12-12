@@ -65,6 +65,14 @@ public final class MsgCache {
         cachedMsg.elementTypes = collectTypes(context, list);
         cachedMsg.timestamp = java.lang.System.currentTimeMillis();
         cachedMsg.msgType = readMsgType(obj);
+        /*
+         * 记下 msgSeq 与 chatType：
+         *   msgSeq 用于「按 seq 合并」和「历史分块排序」，
+         *   它是会话内单调递增的，比 msgId（雪花 ID，不连续）
+         *   和 timestamp（秒级，同秒并列）都可靠。
+         */
+        cachedMsg.msgSeq = readMsgSeq(obj);
+        cachedMsg.chatType = readChatType(obj);
         this.mem.put(str, cachedMsg);
         this.recalled.put(str, false);
         java.util.List<?> listDeepCopy = com.tencent.qqlitepro.cache.ElementReplicator.deepCopy(list);
@@ -234,6 +242,181 @@ public final class MsgCache {
             return ((java.lang.Number) field).intValue();
         }
         return 0;
+    }
+
+    /** 从 MsgRecord 读 msgSeq（会话内单调递增，用于合并与排序） */
+    private long readMsgSeq(java.lang.Object obj) {
+        if (obj == null) {
+            return 0L;
+        }
+        java.lang.Object v = getField(obj, "msgSeq");
+        if (v instanceof java.lang.Number) {
+            return ((java.lang.Number) v).longValue();
+        }
+        return 0L;
+    }
+
+    /** 从 MsgRecord 读 chatType */
+    private int readChatType(java.lang.Object obj) {
+        if (obj == null) {
+            return 0;
+        }
+        java.lang.Object v = getField(obj, "chatType");
+        if (v instanceof java.lang.Number) {
+            return ((java.lang.Number) v).intValue();
+        }
+        return 0;
+    }
+
+    // ==================== 按 seq 合并 / 历史分块排序 ====================
+
+    /**
+     * 按 msgSeq 合并一批镜像，返回**有序且去重**的列表。
+     *
+     * 需求「消息镜像按 seq 合并、历史分块排序」的实现：
+     *
+     * 为什么不能直接用 mem 的迭代顺序：
+     *   mem 是 ConcurrentHashMap，迭代顺序是哈希桶顺序，
+     *   与消息真实先后完全无关。
+     *
+     * 为什么不用 msgId 排序：
+     *   msgId 是雪花 ID，虽然大体随时间是递增的，
+     *   但同一毫秒内的多条会落在同一 ID 段，且跨设备补发的消息
+     *   可能拿到比本地更小的 ID —— 排序会跳。
+     *
+     * 为什么不用 timestamp：
+     *   秒级精度，同一秒的 5 条消息会并列，排序不稳定。
+     *
+     * msgSeq 是内核为**每个会话**分配的单调递增值，正是为此设计的。
+     *
+     * @param peerUid 只合并这个会话的镜像；null 表示全部
+     * @return 按 msgSeq 升序（旧 → 新）排列，同 seq 只保留一条
+     */
+    public java.util.List<com.tencent.qqlitepro.cache.CachedMsg> mergedBySeq(
+            java.lang.String peerUid) {
+        java.util.List<com.tencent.qqlitepro.cache.CachedMsg> out =
+                new java.util.ArrayList<>();
+        try {
+            for (com.tencent.qqlitepro.cache.CachedMsg m : this.mem.values()) {
+                if (m == null) {
+                    continue;
+                }
+                if (peerUid != null && !peerUid.equals(m.peerUid)) {
+                    continue;
+                }
+                out.add(m);
+            }
+            java.util.Collections.sort(out,
+                    new java.util.Comparator<com.tencent.qqlitepro.cache.CachedMsg>() {
+                        @Override
+                        public int compare(com.tencent.qqlitepro.cache.CachedMsg a,
+                                           com.tencent.qqlitepro.cache.CachedMsg b) {
+                            long sa = a == null ? 0L : a.msgSeq;
+                            long sb = b == null ? 0L : b.msgSeq;
+                            if (sa != sb) {
+                                return sa < sb ? -1 : 1;
+                            }
+                            /* seq 相同（老数据没记 seq）：退回 timestamp */
+                            long ta = a == null ? 0L : a.timestamp;
+                            long tb = b == null ? 0L : b.timestamp;
+                            if (ta != tb) {
+                                return ta < tb ? -1 : 1;
+                            }
+                            String ia = a == null ? "" : String.valueOf(a.msgId);
+                            String ib = b == null ? "" : String.valueOf(b.msgId);
+                            return ia.compareTo(ib);
+                        }
+                    });
+            /*
+             * 按 seq 去重：同一条消息可能被缓存两次
+             * （比如重进会话时宿主重新 bind），seq 相同即视为同一条。
+             * 保留后出现的那份（信息更新）。
+             */
+            java.util.List<com.tencent.qqlitepro.cache.CachedMsg> dedup =
+                    new java.util.ArrayList<>();
+            long lastSeq = Long.MIN_VALUE;
+            for (com.tencent.qqlitepro.cache.CachedMsg m : out) {
+                if (m != null && m.msgSeq > 0 && m.msgSeq == lastSeq) {
+                    /* 覆盖上一条 */
+                    dedup.set(dedup.size() - 1, m);
+                    continue;
+                }
+                dedup.add(m);
+                lastSeq = m != null ? m.msgSeq : Long.MIN_VALUE;
+            }
+            return dedup;
+        } catch (java.lang.Throwable t) {
+            return out;
+        }
+    }
+
+    /**
+     * 历史分块：把有序镜像切成每块 blockSize 条。
+     *
+     * 用途是「历史分块排序」—— 一次性把几千条镜像交给 UI 会卡顿，
+     * 按块喂给列表可以实现渐进加载，同时每块内部仍然保持 seq 有序。
+     */
+    public java.util.List<java.util.List<com.tencent.qqlitepro.cache.CachedMsg>>
+            chunkedBySeq(java.lang.String peerUid, int blockSize) {
+        java.util.List<java.util.List<com.tencent.qqlitepro.cache.CachedMsg>> out =
+                new java.util.ArrayList<>();
+        if (blockSize <= 0) {
+            blockSize = 200;
+        }
+        try {
+            java.util.List<com.tencent.qqlitepro.cache.CachedMsg> all = mergedBySeq(peerUid);
+            for (int i = 0; i < all.size(); i += blockSize) {
+                int end = Math.min(all.size(), i + blockSize);
+                out.add(new java.util.ArrayList<>(all.subList(i, end)));
+            }
+        } catch (java.lang.Throwable ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * 把一条外部镜像并入本缓存（按 seq 判断是否已存在）。
+     *
+     * @return true 表示是新增，false 表示已存在被覆盖
+     */
+    public boolean mergeOne(com.tencent.qqlitepro.cache.CachedMsg m) {
+        if (m == null || m.msgId == null) {
+            return false;
+        }
+        boolean existed = this.mem.containsKey(m.msgId);
+        this.mem.put(m.msgId, m);
+        if (m.recalled) {
+            this.recalled.put(m.msgId, true);
+        }
+        this.dirty = true;
+        return !existed;
+    }
+
+    /**
+     * 彻底忘掉一条消息的全部镜像。
+     *
+     * 用途：本地删除一条消息后，必须把模块这边的痕迹一起清掉，
+     * 否则会出现「删了又被防撤回还原回来」的现象 ——
+     * 因为还原逻辑读的正是 mem / origElements 里缓存的元素。
+     *
+     * 覆盖的容器：
+     *   mem           主缓存
+     *   recalled      撤回标记
+     *   origElements  原始元素（还原时要用）
+     *   tipContent    灰条文案
+     */
+    public void forget(java.lang.String msgId) {
+        if (msgId == null || msgId.isEmpty()) {
+            return;
+        }
+        try {
+            this.mem.remove(msgId);
+            this.recalled.remove(msgId);
+            this.origElements.remove(msgId);
+            this.tipContent.remove(msgId);
+            this.dirty = true;
+        } catch (java.lang.Throwable ignored) {
+        }
     }
 
     private int inferMsgType(java.util.List<?> list) {

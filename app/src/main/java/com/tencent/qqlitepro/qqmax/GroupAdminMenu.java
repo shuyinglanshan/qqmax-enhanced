@@ -65,6 +65,8 @@ public final class GroupAdminMenu {
     }
 
     private static final int KIND_LEVEL = 102;
+    /** 艾特该用户（按需求新增） */
+    private static final int KIND_AT = 103;
 
     private static final class AdminLongClick implements View.OnLongClickListener {
         private final long groupCode;
@@ -101,6 +103,19 @@ public final class GroupAdminMenu {
                         : "查看群等级…");
                 icons.add(Integer.valueOf(android.R.drawable.ic_menu_info_details));
                 kinds.add(Integer.valueOf(KIND_LEVEL));
+                /*
+                 * ===== 艾特该用户（需求）=====
+                 *
+                 * 放在等级下面、禁言项上面：这是最常用的一项，
+                 * 但又不能盖过「看等级」这个纯信息项。
+                 *
+                 * 行为：把「@昵称 」插入聊天输入框（不发送），
+                 * 用户可以接着打字。用 insertIntoChatInput 是因为
+                 * 直接调宿主的 @ 选人流程依赖内部状态，容易失败。
+                 */
+                labels.add("艾特该用户");
+                icons.add(Integer.valueOf(android.R.drawable.ic_menu_share));
+                kinds.add(Integer.valueOf(KIND_AT));
                 for (int i = 0; i < ITEMS.length; i++) {
                     labels.add(ITEMS[i]);
                     icons.add(Integer.valueOf(ITEM_ICONS[i]));
@@ -115,6 +130,22 @@ public final class GroupAdminMenu {
                             public void onPick(int which) {
                                 if (which < 0 || which >= kinds.size()) return;
                                 int kind = kinds.get(which).intValue();
+                                if (kind == KIND_AT) {
+                                    /*
+                                     * 艾特该用户：把「@昵称 」插入输入框。
+                                     * 用群名片优先（群里显示的名），
+                                     * 没有名片再用昵称。
+                                     */
+                                    String atName = (cardName != null
+                                            && !cardName.isEmpty())
+                                            ? cardName : name;
+                                    boolean ok = com.tencent.qqlitepro.http.QqKernel
+                                            .insertIntoChatInput("@" + atName + " ");
+                                    Kernel.toast(context, ok
+                                            ? ("已插入 @" + atName)
+                                            : "插入失败，请手动输入");
+                                    return;
+                                }
                                 if (kind >= 0 && kind < PRESET_SECONDS.length) {
                                     WebMute.mute(context, groupCode, memberUin,
                                             PRESET_SECONDS[kind]);

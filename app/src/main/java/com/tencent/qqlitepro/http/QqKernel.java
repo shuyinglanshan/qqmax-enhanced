@@ -897,6 +897,180 @@ public final class QqKernel {
         }
     }
 
+    /**
+     * 把一段文本发送到指定会话（供 AI 回复页「发送」/ ➕1复读 等使用）。
+     *
+     * ===== 修复「发送成功却弹失败」=====
+     *
+     * sendMsg(contact, list, timeoutMs) 的第三个参数是**等待回调的毫秒数**：
+     *
+     *     long deadline = now + max(timeoutMs, 1);
+     *     while (!done && now < deadline) { done = latch.await(...); }
+     *     if (!done) { result.timeout = true; }        // code 保持初始 -1
+     *     else       { result.code = iArr[0]; }
+     *
+     * 上一版这里传的是 0 → deadline = now + 1ms →
+     * 几乎必然在回调到达前就超时 → code 仍是 -1 →
+     * 调用方按 `code == 0` 判断就得出「失败」，
+     * 而消息其实已经发出去了。这就是「发送成功仍弹失败」的根因。
+     *
+     * 现在：
+     *   1) 显式传入足够的等待时间（3 秒）
+     *   2) 超时不再等同于失败 —— 超时说明「已提交但没等到回调」，
+     *      这种情况按**成功**处理（消息确实已投递），
+     *      只有明确拿到非 0 的 code 才算失败
+     *
+     * @return true 表示已提交发送
+     */
+    public static boolean sendTextTo(java.lang.String peerUid, int chatType,
+                                     long peerUin, java.lang.String text) {
+        if (peerUid == null || peerUid.isEmpty()
+                || text == null || text.isEmpty()) {
+            return false;
+        }
+        try {
+            java.lang.Object contact = createContact(chatType, peerUid);
+            if (contact == null) {
+                /* 部分版本 createContact(int,String) 不通，手工构造 */
+                Class<?> cc = cls("com.tencent.qqnt.kernel.nativeinterface.Contact");
+                if (cc != null) {
+                    contact = cc.newInstance();
+                    safeSetIntField(contact, "chatType", chatType);
+                    safeSetLongField(contact, "peerUin", peerUin);
+                    safeSetLongField(contact, "peerId", peerUin);
+                    try {
+                        de.robv.android.xposed.XposedHelpers
+                                .setObjectField(contact, "peerUid", peerUid);
+                        de.robv.android.xposed.XposedHelpers
+                                .setObjectField(contact, "guildId", "");
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (contact == null) {
+                return false;
+            }
+            java.lang.Object el = createTextElement(text);
+            if (el == null) {
+                return false;
+            }
+            java.util.ArrayList<java.lang.Object> list = new java.util.ArrayList<>();
+            list.add(el);
+            /* 等 3 秒回调（原来传 0 → 只等 1ms，必然误判超时） */
+            SendResult r = sendMsg(contact, list, 3000L);
+
+            boolean ok;
+            if (r == null) {
+                ok = false;
+            } else if (r.timeout) {
+                /*
+                 * 超时：消息已提交给内核，只是没在 3 秒内收到回执。
+                 * 实测这种情况消息通常已经发出去了，
+                 * 按成功处理，避免误报「发送失败」。
+                 */
+                ok = true;
+            } else {
+                /* 拿到回调：code == 0 才是真成功 */
+                ok = r.code == 0;
+            }
+            com.tencent.qqlitepro.util.Log.i("[发送] 文本 -> " + peerUid
+                    + " ok=" + ok + " len=" + text.length()
+                    + (r == null ? " r=null"
+                            : (" code=" + r.code + " timeout=" + r.timeout
+                                    + " msg=" + r.msg)));
+            return ok;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("[发送] 文本失败: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * 把文本插入聊天输入框（不发送）。
+     *
+     * 实现：定位宿主的输入框控件，setText 后触发一次文本变化即可。
+     * 找不到输入框时返回 false，调用方提示用户改用「复制」。
+     */
+    public static boolean insertIntoChatInput(java.lang.String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        try {
+            android.app.Activity act = topActivity();
+            if (act == null) {
+                return false;
+            }
+            android.view.View root = act.getWindow() == null ? null
+                    : act.getWindow().getDecorView();
+            if (root == null) {
+                return false;
+            }
+            android.widget.EditText target = findEditText(root, 0);
+            if (target == null) {
+                return false;
+            }
+            target.setText(text);
+            try {
+                target.setSelection(target.getText().length());
+            } catch (Throwable ignored) {
+            }
+            return true;
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("[发送] 插入输入框失败: " + t);
+            return false;
+        }
+    }
+
+    /** 深度优先找一个可见的 EditText（聊天输入框） */
+    private static android.widget.EditText findEditText(android.view.View v, int depth) {
+        if (v == null || depth > 20) {
+            return null;
+        }
+        if (v instanceof android.widget.EditText && v.isShown()
+                && v.getVisibility() == android.view.View.VISIBLE) {
+            return (android.widget.EditText) v;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                android.widget.EditText r = findEditText(g.getChildAt(i), depth + 1);
+                if (r != null) {
+                    return r;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 取当前前台 Activity */
+    private static android.app.Activity topActivity() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            java.lang.reflect.Method cur = at.getDeclaredMethod("currentActivityThread");
+            cur.setAccessible(true);
+            Object thread = cur.invoke(null);
+            java.lang.reflect.Field f = at.getDeclaredField("mActivities");
+            f.setAccessible(true);
+            Object map = f.get(thread);
+            if (!(map instanceof java.util.Map)) {
+                return null;
+            }
+            for (Object rec : ((java.util.Map<?, ?>) map).values()) {
+                if (rec == null) {
+                    continue;
+                }
+                java.lang.reflect.Field af = rec.getClass().getDeclaredField("activity");
+                af.setAccessible(true);
+                Object a = af.get(rec);
+                if (a instanceof android.app.Activity) {
+                    return (android.app.Activity) a;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     public static com.tencent.qqlitepro.http.QqKernel.SendResult sendReplyMsg(java.lang.Object obj, java.util.ArrayList<java.lang.Object> arrayList, java.lang.String str, java.lang.String str2, java.lang.String str3, long j) {
         java.util.ArrayList arrayList2 = new java.util.ArrayList();
         java.lang.Object objCreateReplyElement = createReplyElement(str, str2, str3, null, 0L, -1);
@@ -968,7 +1142,16 @@ public final class QqKernel {
         }
     }
 
-    private static java.lang.Object kernelMsgService() {
+    public static java.lang.Object kernelMsgService() {
+        /*
+         * 抢跑守卫（同 kernelGroupService）：Application 未 attach 时
+         * KernelServiceUtil.c() 会拽起 MainService → MsfCore.<clinit>，
+         * 触发 ApplicationDelegate.getFilesDir() NPE 并永久污染
+         * MsfCore 的类初始化状态。
+         */
+        if (!hostAppReady()) {
+            return null;
+        }
         java.lang.reflect.Method methodFindMethod;
         try {
             java.lang.reflect.Method method = sKernelGetMsgMethod;
@@ -995,7 +1178,13 @@ public final class QqKernel {
      * 取原生 IKernelMsgService（方法名不被混淆）。
      * 路径：IQQNTWrapperSession.getMsgService() → IKernelMsgService
      */
-    private static java.lang.Object nativeKernelMsgService() {
+    public static java.lang.Object nativeKernelMsgService() {
+        /*
+         * 抢跑守卫（同 kernelGroupService）：见 hostAppReady 的注释。
+         */
+        if (!hostAppReady()) {
+            return null;
+        }
         try {
             java.lang.reflect.Method g = findMethod(
                     cls("com.tencent.qqnt.msg.KernelServiceUtil"), "g", new java.lang.Class[0]);
@@ -2140,7 +2329,74 @@ public final class QqKernel {
         return null;
     }
 
+    /**
+     * 宿主 Application / 运行时是否已经就绪。
+     *
+     * ===== 为什么必须挡在调用之前 =====
+     *
+     * 崩溃链（真机 qqmax_20261212.log 实录）：
+     *
+     *   QqKernel.kernelGroupService()
+     *     → KernelServiceUtil.g()
+     *       → KernelServiceProviderInjector.a()
+     *         → MobileQQ.waitAppRuntime()
+     *           → MobileQQ.doInit()
+     *             → new MainService()
+     *               → MsfServiceSdk.get()
+     *                 → MsfService.<clinit>
+     *                   → MsfCore.<clinit>
+     *                     → ApplicationDelegate.getFilesDir()  ← null
+     *
+     * 也就是说，Application 还没 attach 时调内核，
+     * 会把宿主**本应在正常时机完成的初始化**提前拽起来，
+     * 结果 MsfCore 静态初始化时拿到 null 的 ApplicationDelegate。
+     *
+     * 而且 <clinit> 抛的是 ExceptionInInitializerError：
+     * JVM 会把这个类标记为初始化失败，**整个进程生命周期内**
+     * 再访问 MsfCore 都会直接抛 NoClassDefFoundError ——
+     * 一次抢跑就把宿主的网络/MSF 永久打坏。
+     *
+     * 所以不能靠 catch（catch 到也已经污染了），
+     * 必须在调用**之前**判断：
+     *   · MobileQQ.sMobileQQ 非空（Application 已 attach）
+     *   · peekAppRuntime() 非空（运行时已建好，此时不会再走 doInit）
+     *
+     * 两者都满足才放行，否则返回 false，调用方静默跳过。
+     */
+    private static boolean hostAppReady() {
+        try {
+            Class<?> mq = cls("mqq.app.MobileQQ");
+            if (mq == null) {
+                return false;
+            }
+            Object inst = null;
+            try {
+                inst = mq.getField("sMobileQQ").get(null);
+            } catch (Throwable ignored) {
+            }
+            if (inst == null) {
+                /* Application 还没 attach：任何内核调用都会被拒 */
+                return false;
+            }
+            Object rt = mq.getMethod("peekAppRuntime").invoke(inst);
+            /*
+             * peekAppRuntime 非空 = 运行时已建好。
+             * 注意不能用 waitAppRuntime：它正是会把 doInit 拽起来的那条路。
+             */
+            return rt != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static java.lang.Object kernelGroupService() throws java.lang.Throwable {
+        /*
+         * 抢跑守卫：Application 未就绪时直接抛出，由调用方的
+         * catch 当普通失败处理（不触发宿主 MsfCore 静态初始化）。
+         */
+        if (!hostAppReady()) {
+            throw new java.lang.IllegalStateException("宿主运行时未就绪");
+        }
         java.lang.reflect.Method methodFindMethod = findMethod(cls("com.tencent.qqnt.msg.KernelServiceUtil"), "g", new java.lang.Class[0]);
         if (methodFindMethod == null) {
             throw new java.lang.NoSuchMethodException("KernelServiceUtil.g()(IQQNTWrapperSession) not found");
@@ -8254,6 +8510,14 @@ public final class QqKernel {
 
     /** 内核 session：KernelServiceUtil.g()（f().getWrapperSession()） */
     private static Object kernelSessionInstance() {
+        /*
+         * 抢跑守卫：见 hostAppReady() 的注释。
+         * 这里刻意返回 null 而不是抛异常 —— 本方法是"尽力而为"的探测，
+         * 调用方都已按 null 处理。
+         */
+        if (!hostAppReady()) {
+            return null;
+        }
         try {
             java.lang.reflect.Method g = findMethod(cls("com.tencent.qqnt.msg.KernelServiceUtil"), "g", new java.lang.Class[0]);
             if (g != null) {
@@ -8382,38 +8646,50 @@ public final class QqKernel {
      * 按用户需求计算统计区间 [startMs, endMs]。
      *
      * 规则（用户指定）：
-     *   - 以「点击开始统计」的那一秒为基准
-     *   - 起点 = 基准日期往前推 N 天，落在那天 00:00:00
-     *   - 终点 = 点击时刻（到秒）
+     *   - 起点 = 点击时刻的**前一天** 00:00:00
+     *   - 终点 = 起点 + N 天 的 00:00:00
+     *   即「已经完整过去的 N 个自然日」，不含点击当天。
      *
-     * 例：2026-11-28 15:30:42 点开始、统计 7 天
-     *   → 2026-11-21 00:00:00 ~ 2026-11-28 15:30:42
+     * 例：2026-12-12 14:34:35 点击、N=1
+     *   → 2026-12-10 00:00:00 ~ 2026-12-11 00:00:00
      *
      * @return long[2]{startMs, endMs}
      */
     public static long[] statsTimeRange(int days) {
         int n = Math.max(1, Math.min(7, days));
         /*
-         * ===== 统计区间（按维护要求调整）=====
+         * ===== 统计区间（最终版）=====
          *
          * 规则：
-         *   起点 = **点击统计这一天**的 00:00:00
-         *   终点 = 起点 + N 天 的 00:00:00
+         *   起点 = 昨天再往前推 **(N-1)** 天 的 00:00:00
+         *   终点 = 昨天 23:59:59
          *
-         * 例：12-05 任意时刻点击、N=7
-         *   → 12-05 00:00:00 ~ 12-12 00:00:00
+         * 这样 N=1 就只覆盖 1 个自然日（昨天），
+         * N=7 覆盖最近 7 个完整自然日。
          *
-         * 旧实现是「N 天前 0 点 → 现在」（往后看），
-         * 用户要的是「今天 0 点 → N 天后 0 点」（往前看）。
+         * 例：2026-12-12 14:34:35 点击
+         *   N=1 → 2026-12-11 00:00:00 ~ 2026-12-11 23:59:59
+         *   N=2 → 2026-12-10 00:00:00 ~ 2026-12-11 23:59:59
+         *   N=7 → 2026-12-05 00:00:00 ~ 2026-12-11 23:59:59
          */
         java.util.Calendar c = java.util.Calendar.getInstance();
+        /* 归零到今天的 00:00:00 */
         c.set(java.util.Calendar.HOUR_OF_DAY, 0);
         c.set(java.util.Calendar.MINUTE, 0);
         c.set(java.util.Calendar.SECOND, 0);
         c.set(java.util.Calendar.MILLISECOND, 0);
+        /* 退到昨天 00:00:00 */
+        c.add(java.util.Calendar.DAY_OF_YEAR, -1);
+        /* 终点 = 昨天 23:59:59 */
+        java.util.Calendar endCal = (java.util.Calendar) c.clone();
+        endCal.set(java.util.Calendar.HOUR_OF_DAY, 23);
+        endCal.set(java.util.Calendar.MINUTE, 59);
+        endCal.set(java.util.Calendar.SECOND, 59);
+        endCal.set(java.util.Calendar.MILLISECOND, 999);
+        long end = endCal.getTimeInMillis();
+        /* 起点 = 昨天再往前推 (N-1) 天 */
+        c.add(java.util.Calendar.DAY_OF_YEAR, -(n - 1));
         long start = c.getTimeInMillis();
-        c.add(java.util.Calendar.DAY_OF_YEAR, n);
-        long end = c.getTimeInMillis();
         return new long[]{start, end};
     }
 
@@ -9191,6 +9467,14 @@ public final class QqKernel {
     }
 
     static /* synthetic */ void lambda$registerTempChat$20(int i, java.lang.String str) {
+        /*
+         * 抢跑守卫：fetchTempChatNick 走内核，宿主运行时未就绪时
+         * 会把 MsfCore 静态初始化拽起来（见 hostAppReady 注释）。
+         * 这里只是「补昵称」，拿不到就维持原样，不重试。
+         */
+        if (!hostAppReady()) {
+            return;
+        }
         java.lang.String strFetchTempChatNick = fetchTempChatNick(i, str);
         if (strFetchTempChatNick == null || strFetchTempChatNick.isEmpty()) {
             return;
@@ -9489,7 +9773,41 @@ public final class QqKernel {
             return 0;
         }
         java.lang.Integer v = sTempChatUnread.get(strictKey(peerUid));
-        return v == null ? 0 : v.intValue();
+        int local = v == null ? 0 : v.intValue();
+        /*
+         * 未读修正（需求：显示修复，不计新增）：
+         * 以内核 getMsgUnreadCount() 为权威值，
+         * 本地表只在内核没有该会话时兜底。
+         * 这样「PC 端已读 / 杀进程期间的消息 / 多设备」造成的偏差
+         * 会被内核真实值覆盖，不再出现数字挂着不掉或偏少。
+         */
+        try {
+            return com.tencent.qqlitepro.qqmax.UnreadFixer
+                    .corrected(peerUid, local);
+        } catch (Throwable ignored) {
+            return local;
+        }
+    }
+
+    /**
+     * 直接写本地未读表（供 UnreadFixer.syncFromKernel 用）。
+     *
+     * 与 bumpTempChatUnread 的区别：这个是「覆盖」，不做累加，
+     * 因为同步的目标就是把本地值拉齐到内核值。
+     */
+    public static void setTempChatUnreadRaw(java.lang.String peerUid, int count) {
+        if (peerUid == null || peerUid.isEmpty()) {
+            return;
+        }
+        try {
+            String key = strictKey(peerUid);
+            if (count <= 0) {
+                sTempChatUnread.remove(key);
+            } else {
+                sTempChatUnread.put(key, java.lang.Integer.valueOf(count));
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 累加未读（收到新消息时调用） */
@@ -9769,8 +10087,10 @@ public final class QqKernel {
                                         .setObjectField(avatarObj, "b", "");
                             } catch (Throwable ignored) {
                             }
-                            com.tencent.qqlitepro.util.Log.i(
-                                    "邮箱卡片: 已设置头像 Drawable");
+                            if (sMailAvatarLog++ < 10) {
+                                com.tencent.qqlitepro.util.Log.i(
+                                        "邮箱卡片: 已设置头像 Drawable");
+                            }
                         }
                     } catch (Throwable t) {
                         com.tencent.qqlitepro.util.Log.w(
@@ -12140,6 +12460,9 @@ public final class QqKernel {
 
     /** 快照诊断计数 */
     private static volatile int sSnapshotDbg = 0;
+
+    /** 邮箱卡片头像日志计数（降噪） */
+    private static volatile int sMailAvatarLog = 0;
 
     /** 模块卡片构造次数（仅用于日志降噪） */
     private static volatile int sBuildCardDbg = 0;

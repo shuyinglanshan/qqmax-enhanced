@@ -719,6 +719,48 @@ public final class AiSummaryHook {
                         if (obj2 == null) {
                             return;
                         }
+                        /*
+                         * ===== AI 作用会话闸门（AI 总结）=====
+                         *
+                         * 关键词/自动回复的闸门在 MsgListenerHook 里，
+                         * 但 AI 总结走的是 Summarizer.summarize 这条完全独立的路，
+                         * 必须在这里单独判断，否则「仅指定会话」对总结无效。
+                         *
+                         * 这里的入参是消息列表，没有直接的 peerUid，
+                         * 所以从第一条能取到 peerUid 的消息里读；
+                         * 一条都取不到时保守放行（说明是宿主内部调用，
+                         * 不是某个具体会话触发的）。
+                         */
+                        try {
+                            java.lang.String scopeUid = null;
+                            if (obj instanceof java.util.List) {
+                                for (java.lang.Object m : (java.util.List) obj) {
+                                    java.lang.String pu = com.tencent.qqlitepro.qqmax.Refl
+                                            .getString(m, "peerUid");
+                                    if (pu != null && !pu.isEmpty()) {
+                                        scopeUid = pu;
+                                        break;
+                                    }
+                                    java.lang.Object rec = com.tencent.qqlitepro.qqmax.Refl
+                                            .getField(m, "msgRecord");
+                                    if (rec != null) {
+                                        pu = com.tencent.qqlitepro.qqmax.Refl
+                                                .getString(rec, "peerUid");
+                                        if (pu != null && !pu.isEmpty()) {
+                                            scopeUid = pu;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (scopeUid != null && !scopeUid.isEmpty()
+                                    && !com.tencent.qqlitepro.qqmax.AiHub.allows(scopeUid)) {
+                                com.tencent.qqlitepro.util.Log.i(
+                                        "[AI] 总结：会话不在作用范围，回退宿主 uid=" + scopeUid);
+                                return;   /* 不接管，交回宿主原生总结 */
+                            }
+                        } catch (java.lang.Throwable ignored) {
+                        }
                         methodHookParam.setResult((java.lang.Object) null);
                         com.tencent.qqlitepro.hook.AiSummaryHook.runCustomSummaryAsync(contextAppContext, arrayList, strStyleStringFor, str, obj2, this.val$listenerType);
                     }

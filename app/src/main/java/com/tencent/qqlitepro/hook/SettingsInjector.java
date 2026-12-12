@@ -44,6 +44,14 @@ public final class SettingsInjector {
     private static final int PAGE_GROUP_SOCIAL = 82;
     /** 会话工具分组页（多账号/扫码CK/收藏/临时会话/下载） */
     private static final int PAGE_ACCOUNT = 83;
+    /** 找群 / 申请加群（虚拟页：打开 Dialog 后回到分组页） */
+    private static final int PAGE_FIND_GROUP = 91;
+    /** AI 功能统一页 */
+    private static final int PAGE_AI_HUB = 92;
+    /** 气泡尺寸调整页 */
+    private static final int PAGE_BUBBLE_TUNING = 93;
+    /** 设置备份（导出/导入） */
+    private static final int PAGE_SETTINGS_BACKUP = 94;
     private static final int PAGE_PLUGIN = 13;
     private static final int PAGE_PORT = 3;
     private static final int PAGE_QZDYNAMIC = 15;
@@ -5141,7 +5149,18 @@ public final class SettingsInjector {
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "自动回复", "私聊收到消息即回复", PAGE_AUTOREPLY));
         addDivider(viewGroup);
-        viewGroup.addView(navRow(context, "AI 总结设置", "自定义 url / apikey / 风格 / 测试", PAGE_SUMMARY));
+        /*
+         * ===== AI 入口整合（需求）=====
+         *
+         * 原来是「AI 总结设置」（只配服务地址/key/模型），
+         * AI 回复、AI 自动回复的开关又散在关键词页和自动回复页。
+         *
+         * 现在统一成一个「AI 功能」页：
+         *   服务配置 + 作用会话 + 各 AI 能力状态 + 生成历史
+         * 详情见 AiHub。
+         */
+        viewGroup.addView(navRow(context, "AI 功能",
+                "服务配置 / 作用会话 / 总结 / 回复 / 自动回复", PAGE_AI_HUB));
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "定时消息", "按时自动发送消息", PAGE_AUTO));
         addDivider(viewGroup);
@@ -5168,6 +5187,9 @@ public final class SettingsInjector {
         viewGroup.addView(navRow(context, "群邀请处理", "待处理的入群邀请与申请", 85));
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "群等级", "群成员等级徽章与详情", 86));
+        addDivider(viewGroup);
+        viewGroup.addView(navRow(context, "找群 / 申请加群",
+                "输入群号直接申请，支持验证答案", PAGE_FIND_GROUP));
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "QQ 动态", "定时点赞 / 评论动态 / 黑名单 / 日志", PAGE_QZDYNAMIC));
         addDivider(viewGroup);
@@ -5240,7 +5262,7 @@ public final class SettingsInjector {
          * 底部保留：关于模块 / 问题反馈 / 申请内测 / 官方公告
          */
         viewGroup.addView(navRow(context, "消息与回复",
-                "关键词 / 自动回复 / AI 总结 / 定时 / 语音", PAGE_GROUP_MSG));
+                "关键词 / 自动回复 / AI 功能 / 定时 / 语音", PAGE_GROUP_MSG));
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "聊天外观",
                 "防撤回 / 翻译 / 群公告 / 气泡相关", PAGE_FANG));
@@ -5252,7 +5274,7 @@ public final class SettingsInjector {
                 "多账号 / 扫码CK / 收藏 / 临时会话 / 下载", PAGE_ACCOUNT));
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "消息气泡",
-                "气泡商店 / 已下载 / 恢复默认", PAGE_BUBBLE));
+                "气泡商店 / 气泡尺寸 / 恢复默认", PAGE_BUBBLE));
         addDivider(viewGroup);
         viewGroup.addView(navRow(context, "关于与更新",
                 "版本 / 作者 / 反馈 / 内测 / 公告", PAGE_ABOUT));
@@ -5357,7 +5379,23 @@ public final class SettingsInjector {
                 com.tencent.qqlitepro.ui.BetaPage.show(context);
                 break;
             case PAGE_BUBBLE:
-                com.tencent.qqlitepro.bubble.BubbleStorePage.show(context);
+                /*
+                 * 气泡页现在有两条路：
+                 *   ① 进气泡商店（BubbleStorePage）—— 选主题
+                 *   ② 进气泡尺寸（BubbleTuning）—— 调宽/字号/内边距
+                 *
+                 * 商店页是第三方移植的独立 Dialog，不方便往里塞入口，
+                 * 所以在进商店之前先给用户一个二选一。
+                 */
+                com.tencent.qqlitepro.qqmax.BubbleHub.show(context);
+                reopenGroup(PAGE_GROUP_MSG, context, viewGroup);
+                break;
+            case PAGE_BUBBLE_TUNING:
+                com.tencent.qqlitepro.qqmax.BubbleTuning.show(context);
+                break;
+            case PAGE_SETTINGS_BACKUP:
+                com.tencent.qqlitepro.qqmax.SettingsBackup.show(context);
+                reopenGroup(PAGE_ABOUT, context, viewGroup);
                 break;
             case PAGE_TEMP_CHAT:
                 /*
@@ -5413,6 +5451,14 @@ public final class SettingsInjector {
             case 90:
                 com.tencent.qqlitepro.qqmax.MarkAllRead.ask(context);
                 reopenGroup(PAGE_ACCOUNT, context, viewGroup);
+                break;
+            case PAGE_FIND_GROUP:
+                com.tencent.qqlitepro.qqmax.FindGroup.show(context);
+                reopenGroup(PAGE_GROUP_SOCIAL, context, viewGroup);
+                break;
+            case PAGE_AI_HUB:
+                com.tencent.qqlitepro.qqmax.AiHub.show(context);
+                reopenGroup(PAGE_GROUP_MSG, context, viewGroup);
                 break;
             case 4:
             case 14:
@@ -6783,6 +6829,24 @@ public final class SettingsInjector {
     }
 
     private static void buildSummary(android.content.Context context, android.view.ViewGroup viewGroup) {
+        /*
+         * ===== 旧 AI 设置入口已合并（需求：删除原有入口）=====
+         *
+         * 原来这里是独立的「AI 总结设置」页（只有 url/apikey/model/风格/测试），
+         * 与关键词 AI、AI 自动回复分散在不同页面。
+         *
+         * 现在统一由 AiHub 承接：服务配置 + 作用会话 + 各能力状态 + 历史。
+         * 这里直接转过去，不再渲染旧页面，避免出现两套 AI 配置界面。
+         */
+        try {
+            com.tencent.qqlitepro.qqmax.AiHub.show(context);
+        } catch (Throwable t) {
+            com.tencent.qqlitepro.util.Log.w("打开 AI 功能页失败: " + t);
+        }
+        return;
+    }
+
+    private static void buildSummaryLegacy(android.content.Context context, android.view.ViewGroup viewGroup) {
         viewGroup.addView(backRow(context));
         viewGroup.addView(section(context, "AI 总结设置"));
         android.widget.LinearLayout linearLayout = new android.widget.LinearLayout(context);
@@ -12615,7 +12679,7 @@ public final class SettingsInjector {
             linearLayout.addView(crashRow);
         } catch (Throwable ignored) {
         }
-        linearLayout.addView(infoLine(context, "作者", "疏影阑珊"));
+        linearLayout.addView(infoLine(context, "作者", "疏影阑珊&汐汐"));
         linearLayout.addView(infoLine(context, "官方群聊", "801524531"));
         linearLayout.addView(infoLine(context, "开源许可", "GPL-3.0"));
 
@@ -12633,6 +12697,14 @@ public final class SettingsInjector {
         makeGroupGap(linearLayout);
         linearLayout.addView(navRow(context, "官方公告",
                 "版本动态 / 功能预告 / 维护通知", 11));
+        makeGroupGap(linearLayout);
+        /*
+         * 设置备份（需求：JSON / XML 导出导入）。
+         * 放在关于页最合适：它属于"维护/迁移"类工具，
+         * 用户换机或排查问题时会来这里找。
+         */
+        linearLayout.addView(navRow(context, "设置备份",
+                "导出 / 导入 JSON 或 XML 配置", PAGE_SETTINGS_BACKUP));
         makeGroupGap(linearLayout);
         android.widget.TextView textViewText2 = text(context, "模块状态", ACCENT, 14.0f, 8388611);
         textViewText2.setPadding(0, dp(context, 8.0f), 0, 0);

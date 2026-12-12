@@ -116,6 +116,23 @@ public final class AccountPage {
 
         /* ==================== 区块 2：网页禁言 ==================== */
         page.addView(section(ctx, "网页禁言", null));
+        /*
+         * ===== CK 入口整合（需求）=====
+         *
+         * 原来只有一个「扫码获取CK」，而它依赖 WebView 的 CookieManager，
+         * 在宿主自建 CookieStore 的环境里经常读不到 skey
+         * —— 用户扫码登录完还是提示「还没检测到登录票据」。
+         *
+         * 现在分成两级：
+         *   ① 直接获取CK  ：走宿主 mqq.manager.TicketManager（首选，无需扫码）
+         *   ② 扫码获取CK  ：WebView 兜底（票据中心也没有时用）
+         * 两个入口都在同一页，用户不必去别处找。
+         */
+        page.addView(navRow(ctx, "直接获取CK", ckDirectStatus(), new Runnable() {
+            @Override public void run() {
+                ckDirectFetch(ctx);
+            }
+        }));
         page.addView(navRow(ctx, "扫码获取CK", webviewCkStatus(), new Runnable() {
             @Override public void run() {
                 WebLoginUI.show(ctx, new Runnable() {
@@ -177,9 +194,66 @@ public final class AccountPage {
     }
 
     private static String webAccountsStatus() {
+        /*
+         * 改为走 CkHarvester 的统一状态描述：
+         * 同时显示账号尾号与 CK 长度，便于判断「到底有没有真的读到 CK」。
+         * 原来的 "当前启用：uin" 看不出 CK 是否存在，
+         * 用户遇到读不到 CK 时无从判断。
+         */
+        try {
+            String s = com.tencent.qqlitepro.qqmax.CkHarvester.statusText();
+            if (s != null && !s.isEmpty()) {
+                return s;
+            }
+        } catch (Throwable ignored) {
+        }
         String uin = WebAccounts.activeUin();
         if (uin == null || uin.length() == 0) return "未设置";
         return "当前启用：" + uin;
+    }
+
+    /** 「直接获取CK」行右侧的状态文字 */
+    private static String ckDirectStatus() {
+        try {
+            String uin = WebAccounts.activeUin();
+            String ck = WebAccounts.activeCk();
+            if (uin != null && !uin.isEmpty()
+                    && ck != null && !ck.isEmpty()) {
+                return "已有 CK · ****" + WebAccounts.tail4(uin);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "从宿主票据中心读取，无需扫码";
+    }
+
+    /** 一键从 TicketManager 取 CK（后台线程，结果回主线程提示） */
+    private static void ckDirectFetch(final Context ctx) {
+        Kernel.toast(ctx, "正在读取…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final boolean ok = com.tencent.qqlitepro.qqmax.CkHarvester.harvestAndSave();
+                final String status = com.tencent.qqlitepro.qqmax.CkHarvester.statusText();
+                final String detail;
+                if (ok) {
+                    detail = "已获取并启用：" + status;
+                } else {
+                    detail = "没取到（" + status + "）\n"
+                            + "如果一直失败，请用「扫码获取CK」走网页登录";
+                }
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .post(new Runnable() {
+                            @Override public void run() {
+                                Kernel.log("[CK] 直接获取 " + (ok ? "成功" : "失败")
+                                        + " " + status);
+                                Kernel.toast(ctx, ok ? "CK 已获取" : "没取到 CK");
+                                try {
+                                    showMain(ctx);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        });
+            }
+        }, "qqmax-ck").start();
     }
 
     // ---------- web CK accounts page ----------

@@ -49,7 +49,7 @@ public class MainHook implements de.robv.android.xposed.IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
             if (ver == null || ver.isEmpty()) {
-                ver = "2.0.0-beta2";
+                ver = "2.0.0-beta3";
             }
             final String version = ver;
             android.content.SharedPreferences sp = ctx.getSharedPreferences(

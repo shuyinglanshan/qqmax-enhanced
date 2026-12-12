@@ -5,7 +5,16 @@ public final class FakeVoice {
     public static final java.lang.String BASE_DIR = "/sdcard/QQMax增强";
     public static final java.lang.String DOWNLOAD_DIR = "/sdcard/QQMax增强/downloads";
     public static final java.lang.String PARTS_DIR = "/sdcard/QQMax增强/downloads/.parts";
-    public static final long SHARD_BYTES = 8388608;
+    /**
+     * 分片阈值（按需求调大，减少分段）。
+     *
+     * 原为 8388608（8MB）—— 一段稍长的语音就会超，
+     * 接收端要集齐所有分片才能还原，缺一片就废
+     * （用户反馈的「分段过多、识别不全」）。
+     *
+     * 提到 90MB 后，常规语音文件不再分片。
+     */
+    public static final long SHARD_BYTES = 90L * 1024L * 1024L;
     private static final java.lang.String SHARD_PATH_FILE = "/sdcard/QQMax增强/tmp/.shard_paths_voi.map";
     private static final java.lang.String TMP_DIR = "/sdcard/QQMax增强/tmp";
     /*

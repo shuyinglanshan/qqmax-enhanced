@@ -277,6 +277,282 @@ public final class EntryHooks {
         } catch (Throwable t) {
             Kernel.log("QQMax125 buddy groups install failed: " + t);
         }
+        try {
+            installChatSearch(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 chat search install failed: " + t);
+        }
+        try {
+            installMsgLocate(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 msg locate install failed: " + t);
+        }
+        try {
+            installLocalDelete(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 local delete install failed: " + t);
+        }
+        try {
+            installSessionRestore(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 session restore install failed: " + t);
+        }
+        try {
+            installAiScope(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 ai scope install failed: " + t);
+        }
+        try {
+            installRepeatOne(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 repeat one install failed: " + t);
+        }
+        try {
+            installAiSuggest(cl);
+        } catch (Throwable t) {
+            Kernel.log("QQMax125 ai suggest install failed: " + t);
+        }
+    }
+
+    /**
+     * 「➕1 复读」（需求）：把这条消息原样再发一次。
+     *
+     * 与既有「连续发送」的区别：
+     *   连续发送 —— 打开设置页选次数，批量发
+     *   ➕1 复读  —— 一键把这条消息再发一遍，最快路径
+     *
+     * 支持的消息类型（需求：支持文本、表情等）：
+     *   · 纯文本      → 原样复读
+     *   · 纯表情      → 还原成 \x14{id}\x14 编码复读
+     *   · 文本+表情   → 按原顺序拼接后复读
+     *   · 图片/文件/语音/视频 → 文本通道无法复读，给出明确提示
+     */
+    private static void installRepeatOne(final ClassLoader cl) {
+        MenuRow.install(cl, "➕1复读", "➕1 复读", "➕",
+                new MenuRow.OnPick() {
+                    @Override public void onPick(Context ctx, Object record) {
+                        /*
+                         * 用 extractRepeatable 而不是 extractText：
+                         * 后者只认纯文本，纯表情消息会拿不到内容。
+                         */
+                        String text = MsgText.extractRepeatable(record);
+                        /*
+                         * 不能用 trim().isEmpty() 判空：
+                         * 表情编码 \x14 的码点 20 小于空格 32，
+                         * trim() 会把纯表情消息剥成空串 → 误报"不支持"。
+                         */
+                        if (!MsgText.hasRepeatableContent(text)) {
+                            Kernel.toast(ctx, "这条消息暂不支持复读（仅支持文本/表情）");
+                            return;
+                        }
+                        String uid = Refl.getString(record, "peerUid");
+                        int type = Refl.getInt(record, "chatType", 0);
+                        long uin = Refl.getLong(record, "peerUin", 0L);
+                        if (type <= 0) type = 1;
+                        /*
+                         * ===== 不能在主线程里发 =====
+                         *
+                         * sendTextTo → sendMsg 会 countDownLatch.await
+                         * 最多 3 秒等内核回执。长按菜单的点击回调跑在
+                         * 主线程上，直接调会卡住 UI（极端时 ANR）。
+                         *
+                         * 放到后台线程发送，结果回到主线程 toast。
+                         * 这样复读是"点完就消失、稍后弹提示"，
+                         * 与宿主自己的发送手感一致。
+                         */
+                        final Context fctx = ctx;
+                        final String fuid = uid;
+                        final String ftext = text;
+                        final int ftype = type;
+                        final long fuin = uin;
+                        new java.lang.Thread(new Runnable() {
+                            @Override public void run() {
+                                boolean ok = com.tencent.qqlitepro.http.QqKernel
+                                        .sendTextTo(fuid, ftype, fuin, ftext);
+                                Kernel.toast(fctx, ok ? "已复读" : "复读失败");
+                            }
+                        }, "qqmax-repeat-one").start();
+                    }
+                });
+    }
+
+    /**
+     * 「AI 回复建议」（需求）：针对这条消息让 AI 起草回复。
+     *
+     * 与关键词触发的 AI 回复完全独立 ——
+     * 这里只是手动起草，不写任何关键词配置。
+     */
+    private static void installAiSuggest(final ClassLoader cl) {
+        MenuRow.install(cl, "AI回复建议", "AI 回复建议", "✨",
+                new MenuRow.OnPick() {
+                    @Override public void onPick(Context ctx, Object record) {
+                        String uid = Refl.getString(record, "peerUid");
+                        int type = Refl.getInt(record, "chatType", 0);
+                        long uin = Refl.getLong(record, "peerUin", 0L);
+                        if (type <= 0) type = 1;
+                        /* 回复者：优先群名片 → 昵称 → uid */
+                        String who = Refl.getString(record, "sendMemberName");
+                        if (who == null || who.trim().isEmpty()) {
+                            who = Refl.getString(record, "sendNickName");
+                        }
+                        if (who == null || who.trim().isEmpty()) {
+                            who = Refl.getString(record, "senderUid");
+                        }
+                        String peerName = Refl.getString(record, "peerName");
+                        AiSuggestPage.show(ctx, uid, type, uin, peerName, who);
+                    }
+                });
+    }
+
+    /**
+     * AI 作用会话：长按任意消息 → 「加入/移出 AI 作用会话」。
+     *
+     * 需求里的「AI 功能页支持选择作用会话」，
+     * 但手表上没有多选列表，最自然的入口是在聊天里直接指定 ——
+     * 用户看到哪个群想启用 AI，就在这里长按加入。
+     */
+    private static void installAiScope(final ClassLoader cl) {
+        MenuRow.install(cl, "AI作用会话", "加入 AI 作用会话", "🤖",
+                new MenuRow.OnPick() {
+                    @Override public void onPick(Context ctx, Object record) {
+                        String uid = Refl.getString(record, "peerUid");
+                        if (uid == null || uid.isEmpty()) {
+                            Kernel.toast(ctx, "取不到会话标识");
+                            return;
+                        }
+                        java.util.List<String> list =
+                                com.tencent.qqlitepro.qqmax.AiHub.scopeList();
+                        boolean removed = false;
+                        for (int i = 0; i < list.size(); i++) {
+                            if (uid.equals(list.get(i))) {
+                                list.remove(i);
+                                removed = true;
+                                break;
+                            }
+                        }
+                        if (!removed) {
+                            list.add(uid);
+                        }
+                        com.tencent.qqlitepro.qqmax.AiHub.saveScope(
+                                com.tencent.qqlitepro.qqmax.AiHub.SCOPE_SELECTED, list);
+                        Kernel.toast(ctx, removed
+                                ? "已移出 AI 作用会话"
+                                : "已加入 AI 作用会话");
+                        Kernel.log("[AI] 作用会话 " + (removed ? "移除 " : "加入 ") + uid
+                                + " 共 " + list.size() + " 个");
+                    }
+                });
+    }
+
+    /**
+     * 会话恢复：宿主会话列表出现后，若上次是「系统杀进程」且记录未过期，
+     * 自动回到原聊天页。
+     *
+     * 挂在 ChatListFragment.onResume —— 这是列表每次可见都会走的点，
+     * 而 SessionRestore.tryRestore() 内部有「每进程只试一次」的闸，
+     * 不会反复跳。
+     */
+    private static void installSessionRestore(final ClassLoader cl) {
+        try {
+            Class<?> frag = HostCl.c(
+                    "com.tencent.qqnt.watch.chat.ui.ChatListFragment");
+            Method onResume = frag.getDeclaredMethod("onResume");
+            onResume.setAccessible(true);
+            XposedBridge.hookMethod(onResume, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        /*
+                         * 延迟 1.2 秒再恢复：
+                         * onResume 时列表还没真正渲染完，
+                         * 立刻 startActivity 会被随后的页面初始化盖掉。
+                         */
+                        new android.os.Handler(android.os.Looper.getMainLooper())
+                                .postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        try {
+                                            SessionRestore.tryRestore();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                }, 1200L);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            Kernel.log("[会话恢复] ChatListFragment.onResume hook 已装");
+        } catch (Throwable t) {
+            Kernel.log("[会话恢复] install 失败: " + t);
+        }
+    }
+
+    /**
+     * 本地删除：长按消息 → 「删除（仅本机）」。
+     *
+     * 与宿主「删除」的区别：只从本机 DB 移除、不通知服务器，
+     * 对方那边保持原样。删除后立即从列表消失，且不会被刷回来。
+     */
+    private static void installLocalDelete(final ClassLoader cl) {
+        MenuRow.install(cl, "本地删除", "删除（仅本机）", "🗑",
+                new MenuRow.OnPick() {
+                    @Override public void onPick(Context ctx, Object record) {
+                        String uid = Refl.getString(record, "peerUid");
+                        int type = Refl.getInt(record, "chatType", 0);
+                        long uin = Refl.getLong(record, "peerUin", 0L);
+                        long msgId = Refl.getLong(record, "msgId", 0L);
+                        if (type <= 0) type = 1;
+                        if (msgId <= 0) {
+                            Kernel.toast(ctx, "取不到消息 id，无法删除");
+                            return;
+                        }
+                        boolean ok = com.tencent.qqlitepro.qqmax.LocalDelete
+                                .delete(uid, type, uin, msgId);
+                        Kernel.toast(ctx, ok ? "已从本机删除" : "删除请求已提交");
+                    }
+                });
+    }
+
+    /**
+     * 消息精确定位：长按任意消息 → 「定位这条消息」。
+     *
+     * 用消息自己的 msgSeq / msgId 作为定位目标，
+     * 主要用途是排查「某条消息在列表里的确切位置」，
+     * 以及从通知/日志里拿到 id 后快速跳过去。
+     */
+    private static void installMsgLocate(final ClassLoader cl) {
+        MenuRow.install(cl, "消息定位", "定位这条消息", "📍",
+                new MenuRow.OnPick() {
+                    @Override public void onPick(Context ctx, Object record) {
+                        String uid = Refl.getString(record, "peerUid");
+                        int type = Refl.getInt(record, "chatType", 0);
+                        long uin = Refl.getLong(record, "peerUin", 0L);
+                        if (type <= 0) type = 1;
+                        long seq = Refl.getLong(record, "msgSeq", 0L);
+                        long id = Refl.getLong(record, "msgId", 0L);
+                        Kernel.log("[消息定位] 打开 uid=" + uid + " seq=" + seq
+                                + " msgId=" + id);
+                        MsgLocator.show(ctx, uid, type, uin);
+                    }
+                });
+    }
+
+    /**
+     * 聊天内搜索：长按任意消息 → 「搜索聊天记录」→ 打开内核搜索页。
+     *
+     * 用 MenuRow 复用长按菜单注入（与连续发送/收藏同一套机制）。
+     * peerUid / chatType 从被长按的那条消息的 MsgRecord 里取，
+     * 这样搜索自然限定在「当前会话」内。
+     */
+    private static void installChatSearch(final ClassLoader cl) {
+        MenuRow.install(cl, "聊天内搜索", "搜索聊天记录", "🔍",
+                new MenuRow.OnPick() {
+                    @Override public void onPick(Context ctx, Object record) {
+                        String uid = Refl.getString(record, "peerUid");
+                        int type = Refl.getInt(record, "chatType", 0);
+                        if (type <= 0) type = 1;
+                        Kernel.log("[聊天搜索] 打开 uid=" + uid + " type=" + type);
+                        MsgSearchPage.show(ctx, uid, type);
+                    }
+                });
     }
 
     /**
@@ -348,6 +624,14 @@ public final class EntryHooks {
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
                         TempChatPage.onLeaveChatPage();
+                        /*
+                         * 会话恢复：离开聊天页时记住这是哪个会话。
+                         * 系统杀进程后下次打开可以回到这里。
+                         * 与临时会话返回重开互不影响 ——
+                         * 前者只在「从临时会话列表进来的」时生效，
+                         * 这里是无条件记录。
+                         */
+                        SessionRestore.rememberCurrentChat();
                     } catch (Throwable ignored) {
                     }
                 }

@@ -260,6 +260,12 @@ public final class Log {
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     private static final int QUEUE_MAX = 4000;
     private static volatile boolean sWriterStarted = false;
+    /*
+     * 注：文件滚动上限 MAX_FILE_BYTES（8MB）已在本类上方定义，
+     * writerLoop 里的 rotateLocked() 会用它做滚动。
+     * openIfNeeded 里另加的那次检查是二次防护（防止进程重启后
+     * 打开一个已经超限的老文件），复用同一个常量。
+     */
 
     private static void ensureWriter() {
         if (sWriterStarted) {
@@ -379,11 +385,39 @@ public final class Log {
             try {
                 java.io.File parentFile = file.getParentFile();
                 if (parentFile == null || parentFile.exists() || parentFile.mkdirs()) {
+                    /*
+                     * ===== 文件滚动（防单个文件无限增长）=====
+                     *
+                     * 已有文件超过 8MB → 重命名为 .1（覆盖旧的 .1），
+                     * 然后新建空文件继续写。
+                     *
+                     * 必须在以 append 模式打开之前做，否则会继续往大文件里加。
+                     */
+                    try {
+                        if (file.exists() && file.length() > MAX_FILE_BYTES) {
+                            java.io.File old = new java.io.File(
+                                    file.getAbsolutePath() + ".1");
+                            if (old.exists()) {
+                                old.delete();
+                            }
+                            if (file.renameTo(old)) {
+                                android.util.Log.i("AntiRecall",
+                                        "[AntiRecall] 日志超 8MB，已滚动 -> "
+                                                + old.getName());
+                            } else {
+                                /* 重命名失败：直接截断，避免无限增长 */
+                                new java.io.FileOutputStream(file, false).close();
+                            }
+                        }
+                    } catch (java.lang.Throwable ignored) {
+                    }
+
                     java.io.FileOutputStream fileOutputStream = new java.io.FileOutputStream(file, true);
                     sFile = file;
                     sFileOut = fileOutputStream;
                     sWritten = file.length();
-                    android.util.Log.i("AntiRecall", "[AntiRecall] 日志文件已启用：" + file.getAbsolutePath());
+                    android.util.Log.i("AntiRecall", "[AntiRecall] 日志文件已启用：" + file.getAbsolutePath()
+                            + " (" + sWritten + " 字节)");
                     return fileOutputStream;
                 }
             } catch (java.lang.Throwable unused) {

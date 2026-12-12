@@ -76,6 +76,24 @@ public final class BasicRows {
     private static final String SUB_STREAM = "视频边下边播";
     private static final String TITLE_MENU = "聊天长按菜单改版";
     private static final String SUB_MENU = "菜单大圆角";
+    private static final String TITLE_SEARCH = "聊天内搜索";
+    private static final String SUB_SEARCH = "长按菜单搜索聊天记录";
+    private static final String TITLE_LOCATE = "消息精确定位";
+    private static final String SUB_LOCATE = "按 msgId/seq 跳转并高亮";
+    private static final String TITLE_LONGPIC = "长截图预览增强";
+    private static final String SUB_LONGPIC = "跳到底部 / 容器透明";
+    private static final String TITLE_DELETE = "本地删除即时生效";
+    private static final String SUB_DELETE = "删除后不回显";
+    private static final String TITLE_UNREAD = "未读数修正";
+    private static final String SUB_UNREAD = "以内核未读为准";
+    private static final String TITLE_RESTORE = "会话恢复";
+    private static final String SUB_RESTORE = "重建后回到原聊天";
+    private static final String TITLE_SUPERFACE = "超级表情 APNG";
+    private static final String SUB_SUPERFACE = "随包资源 + 宿主播放";
+    private static final String TITLE_ANIEMOJI = "动画表情按摘要渲染";
+    private static final String SUB_ANIEMOJI = "摘要/空间/回复横幅出图";
+    private static final String TITLE_FAKEMEDIA = "伪媒体识别修复";
+    private static final String SUB_FAKEMEDIA = "md5 定位 + 免分片";
 
     /** All twelve switches of the section: {title, subtitle, key}. */
     private static String[][] defs() {
@@ -91,6 +109,15 @@ public final class BasicRows {
                 {TITLE_GROUPS, SUB_GROUPS, BuddyGroups.KEY},
                 {TITLE_STREAM, SUB_STREAM, VideoStream.KEY},
                 {TITLE_MENU, SUB_MENU, ChatMenuSkin.KEY},
+                {TITLE_SEARCH, SUB_SEARCH, MsgSearchPage.KEY},
+                {TITLE_LOCATE, SUB_LOCATE, MsgLocator.KEY},
+                {TITLE_LONGPIC, SUB_LONGPIC, LongPicPreview.KEY},
+                {TITLE_DELETE, SUB_DELETE, LocalDelete.KEY},
+                {TITLE_UNREAD, SUB_UNREAD, UnreadFixer.KEY},
+                {TITLE_RESTORE, SUB_RESTORE, SessionRestore.KEY},
+                {TITLE_SUPERFACE, SUB_SUPERFACE, SuperFace.KEY},
+                {TITLE_ANIEMOJI, SUB_ANIEMOJI, AnimatedEmoji.KEY},
+                {TITLE_FAKEMEDIA, SUB_FAKEMEDIA, FakeMediaFix.KEY},
         };
     }
 
@@ -204,7 +231,26 @@ public final class BasicRows {
 
             root.addView((View) section.invoke(null, ctx, SECTION_TITLE));
             String[][] defs = defs();
+            int rendered = 0;
             for (int i = 0; i < defs.length; i++) {
+                /*
+                 * ===== 失效开关过滤（需求）=====
+                 *
+                 * 有些开关对应的功能已经被删掉或从未接上消费点，
+                 * 但开关行还留在界面上 —— 用户点了没反应，以为坏了。
+                 *
+                 * 这里做一次活性校验：只渲染「确实有代码读这个 key」
+                 * 的开关，没有读点的直接跳过并记一条日志。
+                 *
+                 * 判据用 WIRED_KEYS（下方静态集合），维护时新增开关
+                 * 必须同时在那个集合里登记，否则不会显示 ——
+                 * 这样能强制避免「加了开关忘了接逻辑」。
+                 */
+                if (!isWired(defs[i][2])) {
+                    Kernel.log("[基础设置] 开关 \"" + defs[i][0] + "\" ("
+                            + defs[i][2] + ") 无消费点，已隐藏");
+                    continue;
+                }
                 View row = (View) switchRow.invoke(null, ctx,
                         defs[i][0], defs[i][1],
                         Cfg.getBool(defs[i][2], true),
@@ -213,12 +259,69 @@ public final class BasicRows {
                 if (addDivider != null && i + 1 < defs.length) {
                     addDivider.invoke(null, root);
                 }
+                rendered++;
             }
+            Kernel.log("[基础设置] 本次渲染 " + rendered + "/" + defs.length + " 个开关");
             return true;
         } catch (Throwable t) {
             Kernel.log("[基础设置] 原生行构建失败: " + t);
             return false;
         }
+    }
+
+    /**
+     * 已确认「有真实消费点」的开关 key。
+     *
+     * 每一项都在对应功能类里有 Cfg.getBool(key, ...) 读取：
+     *   image_preview_before_send → PicPreview.KEY_ENABLED
+     *   show_group_level_badge    → GroupLevelBadge.enabled()
+     *   long_press_haptics        → Haptics 的 hook 内
+     *   emotion_six_columns       → EmotionPanel.applySix
+     *   fav_emotion_recent        → EmotionPanel.applyFav
+     *   input_status              → InputStatus
+     *   swipe_reply               → SwipeReply
+     *   crown_zoom                → CrownZoom.enabled()
+     *   friend_groups             → BuddyGroups.enabled()
+     *   video_stream              → VideoStream.enabled()
+     *   chat_menu_skin            → ChatMenuSkin
+     *   chat_search               → MsgSearchPage.enabled()
+     *   msg_locate                → MsgLocator.enabled()
+     *   long_pic_preview          → LongPicPreview.enabled()
+     *   local_delete              → LocalDelete.enabled()
+     *   unread_fix                → UnreadFixer.enabled()
+     *   session_restore           → SessionRestore.enabled()
+     *   super_face_apng           → SuperFace.enabled()
+     *   animated_emoji_render     → AnimatedEmoji.enabled()
+     */
+    private static final java.util.Set<String> WIRED_KEYS =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+                    PicPreview.KEY_ENABLED,
+                    GroupLevelBadge.KEY,
+                    Haptics.KEY,
+                    EmotionPanel.KEY_SIX,
+                    EmotionPanel.KEY_FAV,
+                    InputStatus.KEY,
+                    SwipeReply.KEY,
+                    CrownZoom.KEY,
+                    BuddyGroups.KEY,
+                    VideoStream.KEY,
+                    ChatMenuSkin.KEY,
+                    MsgSearchPage.KEY,
+                    MsgLocator.KEY,
+                    LongPicPreview.KEY,
+                    LocalDelete.KEY,
+                    UnreadFixer.KEY,
+                    SessionRestore.KEY,
+                    SuperFace.KEY,
+                    AnimatedEmoji.KEY,
+                    FakeMediaFix.KEY
+            ));
+
+    private static boolean isWired(String key) {
+        if (key == null || key.isEmpty()) {
+            return false;
+        }
+        return WIRED_KEYS.contains(key);
     }
 
     /** Proxy over the page's package-private ThConsumer. */

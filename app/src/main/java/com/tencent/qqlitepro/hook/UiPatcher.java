@@ -1786,6 +1786,32 @@ public final class UiPatcher {
                         return;
                     }
                     com.tencent.qqlitepro.hook.UiPatcher.ROOT_MSGID.put(view, strSafeString);
+                    /*
+                     * 本地删除即时生效（NoEviction）：
+                     * RecyclerView 会复用 item，重进会话时会重新 bind 历史消息。
+                     * 如果只删了内核 DB，滚动回来仍会显示那条消息。
+                     * 这里在渲染前查一次「已删集合」，命中就把整个 item 隐藏，
+                     * 保证删除真正即时且不会被刷回来。
+                     * （两条 bind 路径都要拦，故此处出现两处相同片段）
+                     */
+                    try {
+                        long delId = 0L;
+                        try {
+                            delId = Long.parseLong(strSafeString);
+                        } catch (Throwable ignored) {
+                        }
+                        if (delId > 0
+                                && com.tencent.qqlitepro.qqmax.LocalDelete.isDeleted(delId)) {
+                            view.setVisibility(android.view.View.GONE);
+                            android.view.ViewGroup.LayoutParams vlp = view.getLayoutParams();
+                            if (vlp != null) {
+                                vlp.height = 0;
+                                view.setLayoutParams(vlp);
+                            }
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     com.tencent.qqlitepro.hook.UiPatcher.FakeDetect fakeDetectDetectFake = com.tencent.qqlitepro.hook.UiPatcher.detectFake(obj2, strSafeString);
                     if (fakeDetectDetectFake != null && fakeDetectDetectFake.fake) {
                         com.tencent.qqlitepro.hook.UiPatcher.applyFakeMark(view, strSafeString, fakeDetectDetectFake.badge, fakeDetectDetectFake.self, fakeDetectDetectFake.shard, fakeDetectDetectFake.index, fakeDetectDetectFake.count);
@@ -1832,6 +1858,17 @@ public final class UiPatcher {
                         }
                         com.tencent.qqlitepro.hook.UiPatcher.ensureReceiverMedia(view, obj2, strSafeString);
                     }
+                    /*
+                     * 长截图预览增强（需求）：
+                     *   1) 若是长图（高/宽 > 2.2）→ 用宿主图库打开，
+                     *      图库自带「跳到底部 / 保存 / 收藏 / 分享」
+                     *   2) 无论长短，都把预览容器设透明 + 挂异步表情重绘
+                     *
+                     * 这里做的是「预置」：把 view 标记成长图候选，
+                     * 真正的打开动作在用户点击时执行（见 hookLongPicClick）。
+                     */
+                    com.tencent.qqlitepro.qqmax.LongPicPreview
+                            .prepare(view, obj2);
                 }
             } catch (java.lang.Throwable unused) {
             }
@@ -1957,6 +1994,32 @@ public final class UiPatcher {
                         return;
                     }
                     com.tencent.qqlitepro.hook.UiPatcher.ROOT_MSGID.put(view, strSafeString);
+                    /*
+                     * 本地删除即时生效（NoEviction）：
+                     * RecyclerView 会复用 item，重进会话时会重新 bind 历史消息。
+                     * 如果只删了内核 DB，滚动回来仍会显示那条消息。
+                     * 这里在渲染前查一次「已删集合」，命中就把整个 item 隐藏，
+                     * 保证删除真正即时且不会被刷回来。
+                     * （两条 bind 路径都要拦，故此处出现两处相同片段）
+                     */
+                    try {
+                        long delId = 0L;
+                        try {
+                            delId = Long.parseLong(strSafeString);
+                        } catch (Throwable ignored) {
+                        }
+                        if (delId > 0
+                                && com.tencent.qqlitepro.qqmax.LocalDelete.isDeleted(delId)) {
+                            view.setVisibility(android.view.View.GONE);
+                            android.view.ViewGroup.LayoutParams vlp = view.getLayoutParams();
+                            if (vlp != null) {
+                                vlp.height = 0;
+                                view.setLayoutParams(vlp);
+                            }
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     com.tencent.qqlitepro.cache.CachedMsg cachedMsg = com.tencent.qqlitepro.cache.MsgCache.get().get(strSafeString);
                     if (cachedMsg != null && java.lang.Boolean.TRUE.equals(de.robv.android.xposed.XposedHelpers.getObjectField(cachedMsg, "recalled"))) {
                         z = true;
@@ -2637,9 +2700,30 @@ public final class UiPatcher {
                                         - dp2(ctx, 12)   /* 尖角侧 padding */
                                         - dp2(ctx, 5)    /* 圆角侧 padding */
                                         - dp2(ctx, 4);   /* 余量 */
+                                /*
+                                 * ===== 气泡尺寸可调 + 自己消息宽度修正 =====
+                                 *
+                                 * BubbleTuning.maxTextWidth 会：
+                                 *   · 按用户设置的「气泡宽度百分比」缩放
+                                 *   · 自己消息额外多减 6dp —— 宿主 onMeasure 的
+                                 *     窄化分支会再扣一次内容区左边的头像，
+                                 *     不预扣的话文字测量宽度 > 实际可用宽度，
+                                 *     表现为气泡背景被字撑破（截图现象之一）
+                                 */
+                                int tuned = com.tencent.qqlitepro.qqmax.BubbleTuning
+                                        .maxTextWidth(ctx, loc == 1);
+                                if (tuned > 0) {
+                                    avail = tuned;
+                                }
                                 if (avail > 0) {
                                     tv.setMaxWidth(avail);
                                 }
+                                /*
+                                 * 字号与内边距：用户显式设置时覆盖宿主默认值。
+                                 * 放在这里是因为此刻 tv / wrapper 都已就绪。
+                                 */
+                                com.tencent.qqlitepro.qqmax.BubbleTuning
+                                        .apply(ctx, tv, wrapper, loc == 1);
                                 /*
                                  * 自己消息：不再用非对称 padding 参与宿主窄化，
                                  * 统一成左右各 8dp 的对称值（不含尖角装饰，
@@ -2660,35 +2744,54 @@ public final class UiPatcher {
                         sLayoutDone = layoutKey;
                     }
                     /*
-                     * ===== 气泡与文字宽度对齐（修复文字溢出气泡）=====
+                     * ===== 气泡与文字尺寸对齐（修复文字溢出气泡）=====
                      *
-                     * 原来的 bug：wrapper 的尺寸没跟随内容，
-                     * 而 padding 是按「假设的」气泡宽度算的，
-                     * 于是文字换行后宽度不受控，右侧会戳出气泡背景。
+                     * 原来的 bug：只说 width 改成 WRAP_CONTENT，
+                     * 但宿主给的 lp.height 可能是固定值（EXACTLY 测量），
+                     * 于是多行消息的文字画到了气泡背景外面 ——
+                     * 真机截图实测：气泡高 74px、文字需要 114px，
+                     * 上下各溢出约 20px（@群公告 那条最明显）。
                      *
-                     * 修法：把 wrapper 的 LayoutParams 宽度改成 WRAP_CONTENT，
-                     * 让背景（气泡图）严格包住内容；内容自身用 maxWidth 兜底防溢出。
+                     * 修法：width / height 都改成 WRAP_CONTENT，
+                     * 让背景严格包住内容高度。
                      */
                     try {
                         android.view.ViewGroup.LayoutParams lp = wrapper.getLayoutParams();
-                        if (lp != null && lp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
-                            lp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
-                            wrapper.setLayoutParams(lp);
+                        if (lp != null) {
+                            boolean changed = false;
+                            if (lp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                                lp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                                changed = true;
+                            }
+                            if (lp.height != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                                lp.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                                changed = true;
+                            }
+                            if (changed) {
+                                wrapper.setLayoutParams(lp);
+                            }
                         }
                         /*
-                         * 文字侧：单行不给固定宽度（让它自然测量），
-                         * 但要限制最大宽度，防止长文本把气泡撑出屏幕。
+                         * 文字侧：宽度按内容自适应，高度同样要放开。
                          */
                         Object cwW = de.robv.android.xposed.XposedHelpers
                                 .callMethod(widget, "getContentWidget", new Object[0]);
                         if (cwW instanceof android.widget.TextView) {
                             android.widget.TextView tvW = (android.widget.TextView) cwW;
-                            /* 允许按内容自适应，不再被父容器的 match_parent 拉伸 */
                             android.view.ViewGroup.LayoutParams tlp = tvW.getLayoutParams();
-                            if (tlp != null
-                                    && tlp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
-                                tlp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
-                                tvW.setLayoutParams(tlp);
+                            if (tlp != null) {
+                                boolean tChanged = false;
+                                if (tlp.width != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                                    tlp.width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                                    tChanged = true;
+                                }
+                                if (tlp.height != android.view.ViewGroup.LayoutParams.WRAP_CONTENT) {
+                                    tlp.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                                    tChanged = true;
+                                }
+                                if (tChanged) {
+                                    tvW.setLayoutParams(tlp);
+                                }
                             }
                         }
                     } catch (Throwable ignored) {
@@ -3608,7 +3711,63 @@ public final class UiPatcher {
                 return;
             }
             textView.setText("【已撤回】" + strTakeForTip);
+            /*
+             * ===== 撤回灰条可点击跳转（需求）=====
+             *
+             * 点灰条 → 跳到原消息所在会话。
+             *
+             * 为什么跳到会话而不是精确到那条消息：
+             *   原消息已被撤回，宿主的消息列表里已经没有这个 item，
+             *   无法按 position 滚动过去。跳到会话是最实际的做法，
+             *   用户至少能回到当时的上下文里。
+             */
+            try {
+                final String peerForJump = strSafeString;
+                final String tipOnce = strTakeForTip;
+                textView.setClickable(true);
+                textView.setOnClickListener(new android.view.View.OnClickListener() {
+                    @Override public void onClick(android.view.View v) {
+                        try {
+                            jumpToRecalledPeer(v.getContext(), peerForJump, tipOnce);
+                        } catch (Throwable t) {
+                            com.tencent.qqlitepro.util.Log.w("灰条跳转失败: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
             com.tencent.qqlitepro.util.Log.i("灰条注入原文: peer=" + strSafeString + " content=\"" + strTakeForTip + "\" red=" + z);
+        }
+    }
+
+    /**
+     * 从撤回灰条跳到原会话。
+     *
+     * 会话类型从 peerUid 的形态推断：
+     *   纯数字 → 群聊（chatType 2）
+     *   其他   → 单聊（chatType 1）
+     * uin 传 peerUid 本身：群号就是 peerUin；
+     * 单聊的 uid 不是 uin，但 openChatByUid 只靠 uid 也能定位。
+     */
+    private static void jumpToRecalledPeer(android.content.Context ctx,
+                                           String peerUid, String tipText) {
+        if (ctx == null || peerUid == null || peerUid.isEmpty()) {
+            return;
+        }
+        int chatType = peerUid.matches("\\d+") ? 2 : 1;
+        long uin = 0L;
+        if (chatType == 2) {
+            try {
+                uin = Long.parseLong(peerUid);
+            } catch (Throwable ignored) {
+            }
+        }
+        com.tencent.qqlitepro.util.Log.i("灰条跳转 peer=" + peerUid
+                + " type=" + chatType);
+        boolean ok = com.tencent.qqlitepro.http.QqKernel.openChatByUid(
+                ctx, peerUid, null, chatType, uin);
+        if (!ok) {
+            com.tencent.qqlitepro.util.Log.w("灰条跳转失败 peer=" + peerUid);
         }
     }
 
@@ -4378,6 +4537,70 @@ public final class UiPatcher {
         }
     }
 
+    /**
+     * 按 md5 找本地文件路径（伪媒体识别的兜底来源）。
+     *
+     * 实测：PicElement 的 sourcePath / thumbPath 恒为 null，
+     * 只有 md5HexStr / originImageMd5 有值。
+     * 所以必须靠 md5 去宿主缓存目录里定位真实文件，
+     * 否则伪媒体永远识别不到。
+     */
+    private static java.util.List<java.lang.String> md5MediaPaths(java.lang.Object obj) {
+        java.util.ArrayList<java.lang.String> out = new java.util.ArrayList<java.lang.String>();
+        try {
+            String[] containers = {"elements", "msgElements"};
+            for (String c : containers) {
+                java.lang.Object arr = objField(obj, c);
+                java.util.List<java.lang.Object> items = new java.util.ArrayList<java.lang.Object>();
+                if (arr instanceof java.lang.Iterable) {
+                    for (java.lang.Object o : (java.lang.Iterable<?>) arr) {
+                        items.add(o);
+                    }
+                } else if (arr != null && arr.getClass().isArray()) {
+                    int n = java.lang.reflect.Array.getLength(arr);
+                    for (int i = 0; i < n; i++) {
+                        items.add(java.lang.reflect.Array.get(arr, i));
+                    }
+                }
+                for (java.lang.Object el : items) {
+                    if (el == null) {
+                        continue;
+                    }
+                    /* 图片 */
+                    java.lang.Object pic = objField(el, "picElement");
+                    collectMd5(pic, out);
+                    /* 语音（ptt）也有自己的 md5 字段 */
+                    java.lang.Object ptt = objField(el, "pttElement");
+                    collectMd5(ptt, out);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static void collectMd5(java.lang.Object element,
+                                   java.util.List<java.lang.String> out) {
+        if (element == null) {
+            return;
+        }
+        try {
+            for (String f : new String[]{"md5HexStr", "originImageMd5", "md5"}) {
+                String md5 = objField(element, f) instanceof String
+                        ? (String) objField(element, f) : null;
+                if (md5 == null || md5.length() < 16) {
+                    continue;
+                }
+                String p = com.tencent.qqlitepro.qqmax.FakeMediaFix
+                        .findLocalByMd5(md5);
+                if (p != null && !p.isEmpty() && !out.contains(p)) {
+                    out.add(p);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static java.util.List<java.lang.String> findAllMediaPaths(java.lang.Object obj) {
         java.util.ArrayList arrayList = new java.util.ArrayList();
         for (java.lang.String str : findPttPaths(obj)) {
@@ -4468,7 +4691,34 @@ public final class UiPatcher {
         java.lang.Object objObjField;
         java.util.List<java.lang.String> listFindAllMediaPaths;
         com.tencent.qqlitepro.hook.UiPatcher.FileInfoUI fileInfoUIFileUIFromVoice;
-        if (obj == null || (objObjField = objField(obj, "d")) == null || (listFindAllMediaPaths = findAllMediaPaths(objObjField)) == null || listFindAllMediaPaths.isEmpty()) {
+        if (obj == null) {
+            return null;
+        }
+        objObjField = objField(obj, "d");
+        if (objObjField == null) {
+            return null;
+        }
+        listFindAllMediaPaths = findAllMediaPaths(objObjField);
+        if (listFindAllMediaPaths == null) {
+            listFindAllMediaPaths = new java.util.ArrayList<java.lang.String>();
+        }
+        /*
+         * ===== md5 兜底（修复「即时识别成功率低」）=====
+         *
+         * 实测真机日志：PicElement 的 sourcePath / thumbPath **恒为 null**，
+         * 所以 findAllMediaPaths 拿不到任何路径 ——
+         * 伪媒体永远识别不到。
+         *
+         * 但 md5HexStr 每条都有值。用它在宿主缓存目录里找落地文件，
+         * 是当前唯一可行的路径来源。
+         */
+        java.util.List<java.lang.String> md5Paths = md5MediaPaths(objObjField);
+        for (java.lang.String p : md5Paths) {
+            if (p != null && !p.isEmpty() && !listFindAllMediaPaths.contains(p)) {
+                listFindAllMediaPaths.add(p);
+            }
+        }
+        if (listFindAllMediaPaths.isEmpty()) {
             return null;
         }
         com.tencent.qqlitepro.hook.UiPatcher.FileInfoUI fileInfoUI = null;
